@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import logging
 import os
-from typing import Optional
+from typing import Literal, Optional
 
 import discord
 from discord import app_commands
@@ -608,21 +608,23 @@ def bank_details_view(guild: discord.Guild, details: BankDetails) -> discord.ui.
         f"## 🏰 {discord.utils.escape_markdown(bank.name)}\n"
         f"-# {discord.utils.escape_markdown(guild.name)}"
     )
-    if bank.logo_url:
+    logo_url = _bank_profile_image_url(bank, "logo")
+    banner_url = _bank_profile_image_url(bank, "banner")
+    if logo_url:
         heading = discord.ui.Section(
             heading,
             accessory=discord.ui.Thumbnail(
-                bank.logo_url,
+                logo_url,
                 description=f"{bank.name} logo",
             ),
         )
     contents = [heading, discord.ui.Separator()]
-    if bank.banner_url:
+    if banner_url:
         contents.extend(
             [
                 discord.ui.MediaGallery(
                     discord.MediaGalleryItem(
-                        media=bank.banner_url,
+                        media=banner_url,
                         description=f"{bank.name} banner",
                     )
                 ),
@@ -656,6 +658,23 @@ def bank_details_view(guild: discord.Guild, details: BankDetails) -> discord.ui.
         )
     )
     return view
+
+
+def _bank_profile_image_url(
+    bank: Bank,
+    image_type: Literal["banner", "logo"],
+) -> Optional[str]:
+    if getattr(bank, f"{image_type}_data") is None:
+        return getattr(bank, f"{image_type}_url")
+    api_url = os.getenv("DASHBOARD_API_URL", "").strip().rstrip("/")
+    if not api_url:
+        logger.warning(
+            "DASHBOARD_API_URL is not configured; cannot display the %s for bank %s.",
+            image_type,
+            bank.id,
+        )
+        return None
+    return f"{api_url}/api/banks/{bank.id}/images/{image_type}"
 
 
 async def _notify_bank_requester(outcome: BankRequestOutcome) -> None:

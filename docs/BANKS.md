@@ -10,7 +10,8 @@ separate from members' personal bank accounts.
   description, banner, and logo. The creator becomes the owner.
 - Owners can update their bank profile and replace its banner or logo from the
   dashboard. Images accept PNG, JPEG, GIF, or WebP files up to 8 MB each and
-  are stored in PostgreSQL, rather than as Discord message attachments.
+  are stored in PostgreSQL, rather than as Discord message attachments. Set
+  `DASHBOARD_API_URL` on the bot service so `/bank view` can display these images.
 - Owners can disband their bank from the dashboard by entering its exact name.
   The shared vault must be empty.
 - Administrators can move a current server member between banks from the admin
