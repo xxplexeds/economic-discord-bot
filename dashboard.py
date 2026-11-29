@@ -13,21 +13,25 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any, Literal, Optional
 from urllib.parse import urlencode, urlparse
+from uuid import UUID
 
 import aiohttp
-from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response, status
+from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query, Request, Response, UploadFile, status
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, Field, field_validator
-from sqlalchemy import case, func, select
+from sqlalchemy import case, func, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from banks import BankError, create_bank, disband_bank, update_bank_profile
 from database import get_session, session_scope
 from economy import get_player_profile, get_transaction_history_page, record_transaction
 from models import (
     Account,
     AdminAuditLog,
     Bank,
+    BankInvite,
+    BankMembership,
     AdminRoleGrant,
     AdminUserGrant,
     DashboardSession,
@@ -45,6 +49,8 @@ SESSION_LIFETIME = timedelta(days=7)
 OAUTH_STATE_LIFETIME = 600
 ADMINISTRATOR_PERMISSION = 1 << 3
 MAX_BALANCE = Decimal("999999999999999999.99")
+MAX_BANK_IMAGE_BYTES = 8 * 1024 * 1024
+BANK_IMAGE_TYPES = {"image/png", "image/jpeg", "image/gif", "image/webp"}
 
 
 def _environment(name: str) -> str:
@@ -513,6 +519,110 @@ def _member_name(member: dict[str, Any]) -> str:
     return member.get("nick") or user.get("global_name") or user.get("username") or str(user.get("id", "Member"))
 
 
+def _validate_bank_image(data: bytes, content_type: str) -> None:
+    if len(data) > MAX_BANK_IMAGE_BYTES:
+        raise HTTPException(
+            status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+            detail="Each bank image must be 8 MB or smaller.",
+        )
+    signatures = {
+        "image/png": data.startswith(b"\x89PNG\r\n\x1a\n"),
+        "image/jpeg": data.startswith(b"\xff\xd8\xff"),
+        "image/gif": data.startswith((b"GIF87a", b"GIF89a")),
+        "image/webp": len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP",
+    }
+    if content_type not in BANK_IMAGE_TYPES or not signatures.get(content_type, False):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="Bank images must be valid PNG, JPEG, GIF, or WebP files.",
+        )
+
+
+async def _read_bank_image(upload: Optional[UploadFile]) -> Optional[tuple[bytes, str]]:
+    if upload is None:
+        return None
+    content_type = (upload.content_type or "").lower()
+    if content_type not in BANK_IMAGE_TYPES:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="Bank images must be PNG, JPEG, GIF, or WebP files.",
+        )
+    data = await upload.read(MAX_BANK_IMAGE_BYTES + 1)
+    if len(data) > MAX_BANK_IMAGE_BYTES:
+        raise HTTPException(
+            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            detail="Each bank image must be 8 MB or smaller.",
+        )
+    _validate_bank_image(data, content_type)
+    return data, content_type
+
+
+def _bank_image_url(bank: Bank, slot: str) -> Optional[str]:
+    if getattr(bank, f"{slot}_data") is not None:
+        return f"/api/banks/{bank.id}/images/{slot}"
+    return getattr(bank, f"{slot}_url")
+
+
+def _bank_payload(bank: Bank, discord_user_id: int) -> dict[str, Any]:
+    return {
+        "id": str(bank.id),
+        "name": bank.name,
+        "description": bank.description,
+        "banner_url": _bank_image_url(bank, "banner"),
+        "logo_url": _bank_image_url(bank, "logo"),
+        "is_owner": bank.owner_discord_id == discord_user_id,
+        "owner_id": str(bank.owner_discord_id),
+        "balance": str(bank.balance),
+    }
+
+
+async def _notify_bank_reassignment(
+    request: Request,
+    discord_user_id: int,
+    old_bank_name: Optional[str],
+    new_bank_name: str,
+) -> bool:
+    bot_token = _environment("DISCORD_TOKEN")
+    if not bot_token:
+        return False
+    client: aiohttp.ClientSession = request.app.state.http_session
+    headers = {"Authorization": f"Bot {bot_token}"}
+    old_bank = old_bank_name or "no bank"
+    try:
+        async with client.post(
+            f"{DISCORD_API}/users/@me/channels",
+            headers=headers,
+            json={"recipient_id": str(discord_user_id)},
+        ) as response:
+            if response.status >= 400:
+                logger.warning("Discord could not open a bank reassignment DM (HTTP %s).", response.status)
+                return False
+            channel = await response.json()
+        channel_id = channel.get("id")
+        if not channel_id:
+            logger.warning("Discord returned no DM channel for bank reassignment notification.")
+            return False
+        async with client.post(
+            f"{DISCORD_API}/channels/{channel_id}/messages",
+            headers=headers,
+            json={
+                "content": (
+                    f"An administrator moved your bank membership from **{old_bank}** "
+                    f"to **{new_bank_name}**. Your personal balances and both bank vaults "
+                    "were unchanged."
+                ),
+                "allowed_mentions": {"parse": []},
+            },
+        ) as response:
+            if response.status >= 400:
+                logger.warning("Discord could not send a bank reassignment DM (HTTP %s).", response.status)
+                return False
+        return True
+    except (aiohttp.ClientError, asyncio.TimeoutError):
+        logger.exception("Could not send bank reassignment notification to Discord user %s.", discord_user_id)
+        return False
+
+
 @router.get("/api/me")
 async def member_dashboard(
     context: MemberContext = Depends(get_member_context),
@@ -570,6 +680,134 @@ async def member_transactions(
         "limit": limit,
         "offset": offset,
     }
+
+
+@router.get("/api/me/bank")
+async def member_bank(
+    context: MemberContext = Depends(get_member_context),
+) -> dict[str, Any]:
+    async with session_scope() as db:
+        bank = await db.scalar(
+            select(Bank)
+            .join(BankMembership, BankMembership.bank_id == Bank.id)
+            .where(
+                Bank.guild_id == context.session.guild_id,
+                BankMembership.guild_id == context.session.guild_id,
+                BankMembership.discord_user_id == context.session.discord_user_id,
+            )
+        )
+    return {
+        "bank": (
+            _bank_payload(bank, context.session.discord_user_id)
+            if bank is not None
+            else None
+        )
+    }
+
+
+@router.get("/api/banks/{bank_id}/images/{slot}")
+async def bank_image(bank_id: UUID, slot: Literal["banner", "logo"]) -> Response:
+    async with session_scope() as db:
+        bank = await db.scalar(select(Bank).where(Bank.id == bank_id))
+        if bank is None:
+            raise HTTPException(status_code=404, detail="Bank image not found.")
+        data = getattr(bank, f"{slot}_data")
+        content_type = getattr(bank, f"{slot}_content_type")
+    if data is None or content_type not in BANK_IMAGE_TYPES:
+        raise HTTPException(status_code=404, detail="Bank image not found.")
+    return Response(
+        content=data,
+        media_type=content_type,
+        headers={
+            "Cache-Control": "public, max-age=60",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
+@router.post("/api/me/bank")
+async def create_member_bank(
+    request: Request,
+    name: str = Form(min_length=2, max_length=32),
+    description: Optional[str] = Form(default=None, max_length=500),
+    banner: Optional[UploadFile] = File(default=None),
+    logo: Optional[UploadFile] = File(default=None),
+    context: MemberContext = Depends(get_member_context),
+    csrf_token: Optional[str] = Header(default=None, alias="X-CSRF-Token"),
+) -> dict[str, Any]:
+    _require_csrf(request, csrf_token)
+    banner_image, logo_image = await asyncio.gather(
+        _read_bank_image(banner),
+        _read_bank_image(logo),
+    )
+    try:
+        bank = await create_bank(
+            context.session.guild_id,
+            context.session.discord_user_id,
+            name,
+            description=description,
+            banner_data=banner_image[0] if banner_image else None,
+            banner_content_type=banner_image[1] if banner_image else None,
+            logo_data=logo_image[0] if logo_image else None,
+            logo_content_type=logo_image[1] if logo_image else None,
+        )
+    except BankError as error:
+        raise HTTPException(status_code=400, detail=str(error))
+    return {"bank": _bank_payload(bank, context.session.discord_user_id)}
+
+
+@router.put("/api/me/bank")
+async def edit_member_bank(
+    request: Request,
+    name: str = Form(min_length=2, max_length=32),
+    description: Optional[str] = Form(default=None, max_length=500),
+    banner: Optional[UploadFile] = File(default=None),
+    logo: Optional[UploadFile] = File(default=None),
+    context: MemberContext = Depends(get_member_context),
+    csrf_token: Optional[str] = Header(default=None, alias="X-CSRF-Token"),
+) -> dict[str, Any]:
+    _require_csrf(request, csrf_token)
+    banner_image, logo_image = await asyncio.gather(
+        _read_bank_image(banner),
+        _read_bank_image(logo),
+    )
+    try:
+        bank = await update_bank_profile(
+            context.session.guild_id,
+            context.session.discord_user_id,
+            name,
+            description=description,
+            banner_data=banner_image[0] if banner_image else None,
+            banner_content_type=banner_image[1] if banner_image else None,
+            logo_data=logo_image[0] if logo_image else None,
+            logo_content_type=logo_image[1] if logo_image else None,
+        )
+    except BankError as error:
+        raise HTTPException(status_code=400, detail=str(error))
+    return {"bank": _bank_payload(bank, context.session.discord_user_id)}
+
+
+class BankDisbandRequest(BaseModel):
+    confirmation_name: str = Field(min_length=2, max_length=32)
+
+
+@router.delete("/api/me/bank")
+async def disband_member_bank(
+    payload: BankDisbandRequest,
+    request: Request,
+    context: MemberContext = Depends(get_member_context),
+    csrf_token: Optional[str] = Header(default=None, alias="X-CSRF-Token"),
+) -> dict[str, str]:
+    _require_csrf(request, csrf_token)
+    try:
+        name = await disband_bank(
+            context.session.guild_id,
+            context.session.discord_user_id,
+            payload.confirmation_name,
+        )
+    except BankError as error:
+        raise HTTPException(status_code=400, detail=str(error))
+    return {"name": name}
 
 
 @router.get("/api/admin/overview")
@@ -641,6 +879,30 @@ async def admin_overview(
     }
 
 
+@router.get("/api/admin/banks")
+async def list_guild_banks(
+    context: MemberContext = Depends(require_admin),
+) -> dict[str, Any]:
+    async with session_scope() as db:
+        rows = await db.execute(
+            select(Bank, func.count(BankMembership.id))
+            .outerjoin(BankMembership, BankMembership.bank_id == Bank.id)
+            .where(Bank.guild_id == context.session.guild_id)
+            .group_by(Bank.id)
+            .order_by(Bank.name)
+        )
+        items = [
+            {
+                "id": str(bank.id),
+                "name": bank.name,
+                "owner_id": str(bank.owner_discord_id),
+                "member_count": member_count,
+            }
+            for bank, member_count in rows.all()
+        ]
+    return {"items": items}
+
+
 @router.get("/api/admin/members")
 async def search_guild_members(
     request: Request,
@@ -693,6 +955,18 @@ async def search_guild_members(
         balances: dict[int, dict[str, Decimal]] = {}
         for discord_user_id, account_type, balance in account_rows.all():
             balances.setdefault(discord_user_id, {})[account_type] = balance
+        memberships = await db.execute(
+            select(BankMembership.discord_user_id, Bank.id, Bank.name)
+            .join(Bank, Bank.id == BankMembership.bank_id)
+            .where(
+                BankMembership.guild_id == context.session.guild_id,
+                BankMembership.discord_user_id.in_(user_ids),
+            )
+        )
+        member_banks = {
+            discord_user_id: {"id": str(bank_id), "name": bank_name}
+            for discord_user_id, bank_id, bank_name in memberships.all()
+        }
 
     items = []
     for member in members:
@@ -714,6 +988,8 @@ async def search_guild_members(
                 "bank": str(bank),
                 "total": str(wallet + bank),
                 "has_profile": discord_user_id in player_by_user,
+                "bank_id": member_banks.get(discord_user_id, {}).get("id"),
+                "bank_name": member_banks.get(discord_user_id, {}).get("name"),
             }
         )
     return {"items": items}
@@ -827,4 +1103,118 @@ async def set_member_balance(
         "previous_balance": str(previous_balance),
         "balance": str(new_balance),
         "changed": change != 0,
+    }
+
+
+class BankReassignmentRequest(BaseModel):
+    bank_id: UUID
+
+
+@router.post("/api/admin/members/{discord_user_id}/bank")
+async def reassign_member_bank(
+    discord_user_id: int,
+    payload: BankReassignmentRequest,
+    request: Request,
+    context: MemberContext = Depends(require_admin),
+    db: AsyncSession = Depends(get_session),
+    csrf_token: Optional[str] = Header(default=None, alias="X-CSRF-Token"),
+) -> dict[str, Any]:
+    _require_csrf(request, csrf_token)
+    if discord_user_id <= 0:
+        raise HTTPException(status_code=422, detail="Invalid Discord user ID.")
+
+    guild_id = context.session.guild_id
+    target_member = await _current_member(request, guild_id, discord_user_id)
+    if target_member is None:
+        raise HTTPException(status_code=404, detail="The selected user is not a member of this Discord server.")
+
+    target_bank = await db.scalar(
+        select(Bank)
+        .where(Bank.guild_id == guild_id, Bank.id == payload.bank_id)
+        .with_for_update()
+    )
+    if target_bank is None:
+        raise HTTPException(status_code=404, detail="The selected bank does not exist in this server.")
+    owned_bank = await db.scalar(
+        select(Bank.id).where(
+            Bank.guild_id == guild_id,
+            Bank.owner_discord_id == discord_user_id,
+        )
+    )
+    if owned_bank is not None:
+        raise HTTPException(
+            status_code=409,
+            detail="Bank owners cannot be reassigned. Transfer ownership or disband their bank first.",
+        )
+
+    membership = await db.scalar(
+        select(BankMembership)
+        .where(
+            BankMembership.guild_id == guild_id,
+            BankMembership.discord_user_id == discord_user_id,
+        )
+        .with_for_update()
+    )
+    old_bank_name: Optional[str] = None
+    old_bank_id: Optional[str] = None
+    if membership is not None:
+        old_bank = await db.scalar(select(Bank).where(Bank.id == membership.bank_id))
+        old_bank_name = old_bank.name if old_bank else None
+        old_bank_id = str(old_bank.id) if old_bank else None
+        if membership.bank_id == target_bank.id:
+            return {
+                "member_id": str(discord_user_id),
+                "bank_id": str(target_bank.id),
+                "bank_name": target_bank.name,
+                "changed": False,
+                "notified": False,
+            }
+        membership.bank_id = target_bank.id
+        membership.joined_at = datetime.now(timezone.utc)
+    else:
+        db.add(
+            BankMembership(
+                guild_id=guild_id,
+                bank_id=target_bank.id,
+                discord_user_id=discord_user_id,
+            )
+        )
+
+    await db.execute(
+        update(BankInvite)
+        .where(
+            BankInvite.guild_id == guild_id,
+            BankInvite.invitee_discord_id == discord_user_id,
+            BankInvite.status == "pending",
+        )
+        .values(status="cancelled")
+    )
+    db.add(
+        AdminAuditLog(
+            guild_id=guild_id,
+            actor_discord_id=context.session.discord_user_id,
+            action="bank_member_reassigned",
+            target_type="discord_user",
+            target_id=str(discord_user_id),
+            details={
+                "previous_bank_id": old_bank_id,
+                "previous_bank": old_bank_name,
+                "new_bank": target_bank.name,
+                "new_bank_id": str(target_bank.id),
+            },
+        )
+    )
+    await db.commit()
+    notified = await _notify_bank_reassignment(
+        request,
+        discord_user_id,
+        old_bank_name,
+        target_bank.name,
+    )
+    return {
+        "member_id": str(discord_user_id),
+        "bank_id": str(target_bank.id),
+        "bank_name": target_bank.name,
+        "changed": True,
+        "notified": notified,
     }

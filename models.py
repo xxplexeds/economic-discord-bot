@@ -7,7 +7,7 @@ from typing import Optional
 
 from sqlalchemy import (
     BigInteger, Boolean, CheckConstraint, DateTime, ForeignKey, Index, Integer,
-    JSON, Numeric, String, Text, UniqueConstraint, func,
+    JSON, LargeBinary, Numeric, String, Text, UniqueConstraint, func,
 )
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
@@ -46,6 +46,10 @@ class Bank(Base):
     description: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     banner_url: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     logo_url: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    banner_data: Mapped[Optional[bytes]] = mapped_column(LargeBinary, nullable=True)
+    banner_content_type: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
+    logo_data: Mapped[Optional[bytes]] = mapped_column(LargeBinary, nullable=True)
+    logo_content_type: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
     balance: Mapped[Decimal] = mapped_column(
         Numeric(20, 2),
         nullable=False,

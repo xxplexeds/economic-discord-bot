@@ -104,7 +104,11 @@ async def initialize_database() -> None:
                 "ALTER TABLE banks "
                 "ADD COLUMN IF NOT EXISTS description TEXT, "
                 "ADD COLUMN IF NOT EXISTS banner_url TEXT, "
-                "ADD COLUMN IF NOT EXISTS logo_url TEXT"
+                "ADD COLUMN IF NOT EXISTS logo_url TEXT, "
+                "ADD COLUMN IF NOT EXISTS banner_data BYTEA, "
+                "ADD COLUMN IF NOT EXISTS banner_content_type VARCHAR(32), "
+                "ADD COLUMN IF NOT EXISTS logo_data BYTEA, "
+                "ADD COLUMN IF NOT EXISTS logo_content_type VARCHAR(32)"
             )
         )
         await connection.execute(

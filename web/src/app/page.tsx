@@ -49,7 +49,20 @@ type AdminMember = {
   bank: string;
   total: string;
   has_profile: boolean;
+  bank_id: string | null;
+  bank_name: string | null;
 };
+type BankProfile = {
+  id: string;
+  name: string;
+  description: string | null;
+  banner_url: string | null;
+  logo_url: string | null;
+  is_owner: boolean;
+  owner_id: string;
+  balance: string;
+};
+type BankSummary = { id: string; name: string; owner_id: string; member_count: number };
 
 class ApiError extends Error {
   constructor(message: string, readonly status: number) {
@@ -64,7 +77,7 @@ async function apiRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
       ...init,
       credentials: "include",
       headers: {
-        ...(init.body ? { "Content-Type": "application/json" } : {}),
+        ...(init.body && !(init.body instanceof FormData) ? { "Content-Type": "application/json" } : {}),
         ...init.headers,
       },
     });
@@ -100,14 +113,26 @@ function errorText(error: unknown) {
   return error instanceof Error ? error.message : "Something went wrong.";
 }
 
+function imageUrl(value: string) {
+  return value.startsWith("http://") || value.startsWith("https://") ? value : `${API_URL}${value}`;
+}
+
 export default function Home() {
   const [auth, setAuth] = useState<Auth | null>(null);
   const [dashboard, setDashboard] = useState<Dashboard | null>(null);
   const [transactions, setTransactions] = useState<TransactionPage | null>(null);
   const [overview, setOverview] = useState<AdminOverview | null>(null);
   const [members, setMembers] = useState<AdminMember[]>([]);
+  const [banks, setBanks] = useState<BankSummary[]>([]);
+  const [bankProfile, setBankProfile] = useState<BankProfile | null>(null);
+  const [bankName, setBankName] = useState("");
+  const [bankDescription, setBankDescription] = useState("");
+  const [bankBanner, setBankBanner] = useState<File | null>(null);
+  const [bankLogo, setBankLogo] = useState<File | null>(null);
+  const [disbandConfirmation, setDisbandConfirmation] = useState("");
   const [search, setSearch] = useState("");
   const [selected, setSelected] = useState<AdminMember | null>(null);
+  const [selectedBankId, setSelectedBankId] = useState("");
   const [accountType, setAccountType] = useState<"wallet" | "bank">("wallet");
   const [balance, setBalance] = useState("");
   const [reason, setReason] = useState("");
@@ -123,24 +148,35 @@ export default function Home() {
     setError("");
     try {
       const signedIn = await apiRequest<Auth>("/auth/me");
-      const [profile, history] = await Promise.all([
+      const [profile, history, memberBank] = await Promise.all([
         apiRequest<Dashboard>("/api/me"),
         apiRequest<TransactionPage>(`/api/me/transactions?limit=8&offset=${offset}`),
+        apiRequest<{ bank: BankProfile | null }>("/api/me/bank"),
       ]);
       setAuth(signedIn);
       setDashboard(profile);
       setTransactions(history);
       setPageOffset(offset);
+      setBankProfile(memberBank.bank);
+      setBankName(memberBank.bank?.name || "");
+      setBankDescription(memberBank.bank?.description || "");
       if (signedIn.is_admin) {
-        setOverview(await apiRequest<AdminOverview>("/api/admin/overview"));
+        const [adminOverview, bankList] = await Promise.all([
+          apiRequest<AdminOverview>("/api/admin/overview"),
+          apiRequest<{ items: BankSummary[] }>("/api/admin/banks"),
+        ]);
+        setOverview(adminOverview);
+        setBanks(bankList.items);
       } else {
         setOverview(null);
+        setBanks([]);
       }
     } catch (requestError) {
       setError(requestError instanceof ApiError && requestError.status === 401 ? "" : errorText(requestError));
       setAuth(null);
       setDashboard(null);
       setTransactions(null);
+      setBankProfile(null);
     } finally {
       setBusy(false);
     }
@@ -203,6 +239,102 @@ export default function Home() {
     }
   }
 
+  async function saveBankProfile(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!auth) return;
+    setSaving(true);
+    setError("");
+    setNotice("");
+    const formData = new FormData();
+    formData.set("name", bankName);
+    formData.set("description", bankDescription);
+    if (bankBanner) formData.set("banner", bankBanner);
+    if (bankLogo) formData.set("logo", bankLogo);
+    try {
+      const result = await apiRequest<{ bank: BankProfile }>("/api/me/bank", {
+        method: bankProfile ? "PUT" : "POST",
+        headers: { "X-CSRF-Token": auth.csrf_token },
+        body: formData,
+      });
+      setBankProfile(result.bank);
+      setBankName(result.bank.name);
+      setBankDescription(result.bank.description || "");
+      setBankBanner(null);
+      setBankLogo(null);
+      setNotice(bankProfile ? "Bank profile updated." : "Your bank was created.");
+      if (auth.is_admin) {
+        const bankList = await apiRequest<{ items: BankSummary[] }>("/api/admin/banks");
+        setBanks(bankList.items);
+      }
+    } catch (requestError) {
+      setError(errorText(requestError));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function disbandOwnBank(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!auth || !bankProfile) return;
+    if (!window.confirm(`Disband ${bankProfile.name}? Its shared vault must be empty. This cannot be undone.`)) return;
+    setSaving(true);
+    setError("");
+    setNotice("");
+    try {
+      const result = await apiRequest<{ name: string }>("/api/me/bank", {
+        method: "DELETE",
+        headers: { "X-CSRF-Token": auth.csrf_token },
+        body: JSON.stringify({ confirmation_name: disbandConfirmation }),
+      });
+      setNotice(`${result.name} was disbanded.`);
+      setBankProfile(null);
+      setBankName("");
+      setBankDescription("");
+      setDisbandConfirmation("");
+      if (auth.is_admin) {
+        const bankList = await apiRequest<{ items: BankSummary[] }>("/api/admin/banks");
+        setBanks(bankList.items);
+      }
+    } catch (requestError) {
+      setError(errorText(requestError));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function reassignBank(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!auth || !selected || !selectedBankId) return;
+    const selectedBank = banks.find((bank) => bank.id === selectedBankId);
+    if (!selectedBank) return;
+    if (!window.confirm(`Move ${selected.name} to ${selectedBank.name}? Their personal balances and bank vault balances will not change.`)) return;
+    setSaving(true);
+    setError("");
+    setNotice("");
+    try {
+      const result = await apiRequest<{ bank_name: string; notified: boolean; changed: boolean }>(
+        `/api/admin/members/${selected.id}/bank`,
+        {
+          method: "POST",
+          headers: { "X-CSRF-Token": auth.csrf_token },
+          body: JSON.stringify({ bank_id: selectedBankId }),
+        },
+      );
+      setNotice(!result.changed
+        ? `${selected.name} is already a member of ${result.bank_name}.`
+        : `${selected.name} was moved to ${result.bank_name}.${result.notified ? " They were notified by DM." : " Discord could not deliver a DM notification."}`);
+      const refreshed = await apiRequest<{ items: AdminMember[] }>(
+        `/api/admin/members?query=${encodeURIComponent(search.trim())}`,
+      );
+      setMembers(refreshed.items);
+      setSelected(refreshed.items.find((member) => member.id === selected.id) || null);
+    } catch (requestError) {
+      setError(errorText(requestError));
+    } finally {
+      setSaving(false);
+    }
+  }
+
   async function signOut() {
     if (!auth) return;
     setError("");
@@ -215,6 +347,8 @@ export default function Home() {
       setDashboard(null);
       setTransactions(null);
       setOverview(null);
+      setBankProfile(null);
+      setBanks([]);
     } catch (requestError) {
       setError(errorText(requestError));
     }
@@ -309,6 +443,37 @@ export default function Home() {
           </article>
         </section>
 
+        <section className="panel bank-management">
+          <div className="panel-heading">
+            <div><p className="eyebrow">SHARED BANK</p><h3>{bankProfile ? bankProfile.name : "Create your bank"}</h3></div>
+            <span className="panel-symbol">▤</span>
+          </div>
+          {bankProfile && <div className="bank-profile-preview">
+            {bankProfile.banner_url && <img className="bank-banner-preview" src={imageUrl(bankProfile.banner_url)} alt={`${bankProfile.name} banner`} />}
+            <div className="bank-profile-meta">
+              {bankProfile.logo_url && <img className="bank-logo-preview" src={imageUrl(bankProfile.logo_url)} alt={`${bankProfile.name} logo`} />}
+              <div><strong>{bankProfile.name}</strong><p>{bankProfile.description || "No description yet."}</p><small>{bankProfile.is_owner ? "You own this bank" : `Owned by Discord member ${bankProfile.owner_id}`} · Shared vault {money(bankProfile.balance)}</small></div>
+            </div>
+          </div>}
+          {!bankProfile || bankProfile.is_owner ? <>
+            <p className="muted">{bankProfile ? "Update your bank name, description, banner, or logo. Uploaded images are stored with your bank profile." : "Create a shared bank. You become its owner and can invite members from Discord."}</p>
+            <form className="bank-form" onSubmit={(event) => void saveBankProfile(event)}>
+              <label>Bank name<input value={bankName} onChange={(event) => setBankName(event.target.value)} minLength={2} maxLength={32} placeholder="A unique bank name" required /></label>
+              <label>Description<textarea value={bankDescription} onChange={(event) => setBankDescription(event.target.value)} maxLength={500} placeholder="Optional description, up to 500 characters" /></label>
+              <div className="form-grid">
+                <label>Banner image<input type="file" accept="image/png,image/jpeg,image/gif,image/webp" onChange={(event) => setBankBanner(event.target.files?.[0] || null)} />{bankProfile?.banner_url && <small>Choose a new file to replace the current banner.</small>}</label>
+                <label>Logo / profile image<input type="file" accept="image/png,image/jpeg,image/gif,image/webp" onChange={(event) => setBankLogo(event.target.files?.[0] || null)} />{bankProfile?.logo_url && <small>Choose a new file to replace the current logo.</small>}</label>
+              </div>
+              <div className="form-actions"><span>PNG, JPEG, GIF, or WebP · 8 MB max each</span><button className="button primary" type="submit" disabled={saving}>{saving ? "Saving..." : bankProfile ? "Save profile" : "Create bank"}</button></div>
+            </form>
+            {bankProfile && <form className="bank-disband-form" onSubmit={(event) => void disbandOwnBank(event)}>
+              <div><strong>Disband bank</strong><small>Its shared vault must be empty. This also removes its membership and invitations.</small></div>
+              <label>Type <b>{bankProfile.name}</b> to confirm<input value={disbandConfirmation} onChange={(event) => setDisbandConfirmation(event.target.value)} required /></label>
+              <button className="button danger" type="submit" disabled={saving}>{saving ? "Working..." : "Disband bank"}</button>
+            </form>}
+          </> : <p className="muted">You are a member of this bank. Bank profile changes and disbanding are available to its owner in the dashboard.</p>}
+        </section>
+
         <section id="activity" className="panel history-panel">
           <div className="panel-heading history-heading"><div><p className="eyebrow">LATEST ACTIVITY</p><h3>Transaction history</h3></div><span className="history-count">{transactions?.total ?? 0} records</span></div>
           {!transactions?.items.length ? <div className="empty-state"><span>◌</span><strong>No transactions yet</strong><p>Your economy activity will appear here.</p></div> : (
@@ -343,9 +508,9 @@ export default function Home() {
             <form className="search-form" onSubmit={(event) => void searchMembers(event)}>
               <span>⌕</span><input value={search} onChange={(event) => setSearch(event.target.value)} minLength={2} placeholder="Search a name or Discord ID..." required /><button className="button primary" type="submit">Search</button>
             </form>
-            {members.length > 0 && <div className="member-results">{members.map((member) => <button key={member.id} className={`member-row ${selected?.id === member.id ? "selected" : ""}`} onClick={() => { setSelected(member); setBalance(member.wallet); setAccountType("wallet"); }}>
+            {members.length > 0 && <div className="member-results">{members.map((member) => <button key={member.id} className={`member-row ${selected?.id === member.id ? "selected" : ""}`} onClick={() => { setSelected(member); setBalance(member.wallet); setAccountType("wallet"); setSelectedBankId(member.bank_id || ""); }}>
               {member.avatar_url ? <img src={member.avatar_url} alt="" /> : <span className="avatar-fallback">{member.name.slice(0, 1).toUpperCase()}</span>}
-              <span className="member-name"><strong>{member.name}</strong><small>{member.username} · {member.id}{member.has_profile ? "" : " · no economy profile"}</small></span>
+              <span className="member-name"><strong>{member.name}</strong><small>{member.username} · {member.id}{member.bank_name ? ` · ${member.bank_name}` : " · no bank"}</small></span>
               <span className="member-balance">{money(member.total)}<small>total balance</small></span>
               <span className="chevron">›</span>
             </button>)}</div>}
@@ -361,6 +526,16 @@ export default function Home() {
               </div>
               <label>Reason for this adjustment<input value={reason} onChange={(event) => setReason(event.target.value)} minLength={1} maxLength={500} placeholder="Required for the audit log" required /></label>
               <div className="form-actions"><span>Previous: {money(accountType === "wallet" ? selected.wallet : selected.bank)}</span><button className="button primary" type="submit" disabled={saving}>{saving ? "Saving..." : "Set balance"}</button></div>
+            </form>}
+            {selected && <form className="balance-form bank-switch-form" onSubmit={(event) => void reassignBank(event)}>
+              <div className="form-heading"><div><p className="eyebrow">BANK MEMBERSHIP</p><h4>Move {selected.name}</h4></div></div>
+              <p className="muted">Admin-only reassignment. Personal balances and shared vault funds are unchanged; the member will be notified by Discord DM.</p>
+              <label>Destination bank<select value={selectedBankId} onChange={(event) => setSelectedBankId(event.target.value)} required>
+                <option value="">Choose a bank</option>
+                {banks.map((bank) => <option key={bank.id} value={bank.id}>{bank.name} · {bank.member_count} members</option>)}
+              </select></label>
+              {selected.bank_name && <small className="current-bank">Current bank: {selected.bank_name}</small>}
+              <div className="form-actions"><span>{selected.bank_id ? "Switch bank membership" : "Assign to a bank"}</span><button className="button primary" type="submit" disabled={saving || !selectedBankId}>{saving ? "Moving..." : "Move member"}</button></div>
             </form>}
           </article>
         </section>}
