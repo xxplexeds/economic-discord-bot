@@ -35,6 +35,7 @@ Dashboard configuration:
 - `DISCORD_CLIENT_ID` and `DISCORD_CLIENT_SECRET` — Discord OAuth application credentials.
 - `DASHBOARD_SESSION_SECRET` — random server-only secret with at least 32 characters.
 - `DASHBOARD_API_URL` — public API origin, also used to build the OAuth callback URL.
+  Set it on the bot service too so `/bank view` can display website-uploaded images.
 - `DASHBOARD_FRONTEND_URL` — public website origin, also used for credentialed CORS.
 - `NEXT_PUBLIC_API_URL` — public API origin compiled into the Next.js browser app; contains no secret.
 
