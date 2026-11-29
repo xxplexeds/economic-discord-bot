@@ -114,6 +114,10 @@ async def create_bank(
     description: Optional[str] = None,
     banner_url: Optional[str] = None,
     logo_url: Optional[str] = None,
+    banner_data: Optional[bytes] = None,
+    banner_content_type: Optional[str] = None,
+    logo_data: Optional[bytes] = None,
+    logo_content_type: Optional[str] = None,
 ) -> Bank:
     bank_name, normalized_name = normalize_bank_name(name)
     description = description.strip() if description else None
@@ -148,6 +152,10 @@ async def create_bank(
                     description=description or None,
                     banner_url=banner_url,
                     logo_url=logo_url,
+                    banner_data=banner_data,
+                    banner_content_type=banner_content_type,
+                    logo_data=logo_data,
+                    logo_content_type=logo_content_type,
                 )
                 session.add(bank)
                 await session.flush()
@@ -173,6 +181,10 @@ async def update_bank_profile(
     description: Optional[str],
     banner_url: Optional[str] = None,
     logo_url: Optional[str] = None,
+    banner_data: Optional[bytes] = None,
+    banner_content_type: Optional[str] = None,
+    logo_data: Optional[bytes] = None,
+    logo_content_type: Optional[str] = None,
 ) -> Bank:
     bank_name, normalized_name = normalize_bank_name(name)
     description = description.strip() if description else None
@@ -206,8 +218,20 @@ async def update_bank_profile(
                 bank.description = description
                 if banner_url is not None:
                     bank.banner_url = banner_url
+                    bank.banner_data = None
+                    bank.banner_content_type = None
                 if logo_url is not None:
                     bank.logo_url = logo_url
+                    bank.logo_data = None
+                    bank.logo_content_type = None
+                if banner_data is not None:
+                    bank.banner_url = None
+                    bank.banner_data = banner_data
+                    bank.banner_content_type = banner_content_type
+                if logo_data is not None:
+                    bank.logo_url = None
+                    bank.logo_data = logo_data
+                    bank.logo_content_type = logo_content_type
                 return bank
     except IntegrityError as error:
         raise BankError("A bank with that name already exists in this server.") from error

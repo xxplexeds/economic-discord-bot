@@ -4,15 +4,26 @@ Banks are shared vaults scoped to a Discord server. A member can belong to one
 bank per server, and bank names are unique within each server. A shared vault is
 separate from members' personal bank accounts.
 
+## Dashboard
+
+- Create a bank from the member dashboard with a required name and optional
+  description, banner, and logo. The creator becomes the owner.
+- Owners can update their bank profile and replace its banner or logo from the
+  dashboard. Images accept PNG, JPEG, GIF, or WebP files up to 8 MB each and
+  are stored in PostgreSQL, rather than as Discord message attachments.
+- Owners can disband their bank from the dashboard by entering its exact name.
+  The shared vault must be empty.
+- Administrators can move a current server member between banks from the admin
+  console. This does not change personal balances or bank vaults, and the member
+  receives a Discord DM when delivery is available.
+
 ## Commands
 
-- `/bank create` opens a form with a required bank name and optional description,
-  banner image, and logo image. The banner and logo accept PNG, JPEG, GIF, or
-  WebP files up to 8 MB each. The caller becomes the bank owner.
 - `/bank edit` is owner-only and asks for confirmation before opening a form
   prefilled with the current name and description. An empty description clears
   it; leaving either image upload empty keeps the current image. Updated profiles
-  are posted as a new bank card.
+  are posted as a new bank card. Dashboard profile management is recommended for
+  image uploads.
 - `/bank invite member` lets the owner invite a server member.
 - `/bank invites` lists the caller's pending invitations.
 - `/bank accept bank_name` and `/bank decline bank_name` respond to invitations.
@@ -27,8 +38,7 @@ separate from members' personal bank accounts.
 - `/bank transfer-owner member` transfers ownership to a current member. Owners
   must transfer ownership before using `/bank leave`.
 - `/bank leave` removes a non-owner member.
-- `/bank disband confirmation_name` lets the owner disband after typing the
-  exact bank name; the vault must be empty.
+- `/bank create` and `/bank disband` are managed from the dashboard.
 
 Membership, financial, and ownership operations are checked in the service
 layer and persisted in PostgreSQL. Deposit and withdrawal changes to the wallet
@@ -36,11 +46,6 @@ and shared vault, together with their economy and bank transaction records, are
 committed atomically. Owner approvals are delivered privately with persistent
 Approve and Decline buttons; results are DM'd to the requester. If the owner
 cannot receive DMs, the request is cancelled.
-
-Uploaded images are attached to the creation or edit card that uploaded them,
-so Discord can host them for later bank views. Keep the corresponding card
-message: deleting it also removes its image attachments. Empty image uploads in
-the edit form keep the existing image links.
 
 ## Vault upgrades
 

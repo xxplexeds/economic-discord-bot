@@ -1,10 +1,11 @@
 # Fihcoin Dashboard
 
-The initial Next.js dashboard milestone includes a member profile, wallet and
-personal-bank balances, transaction history, and an administrator console with
-server overview, member lookup, and audited exact-balance setting. The dashboard
-uses the same PostgreSQL economy tables as the Discord bot. It does not include
-the future access-control, blocking, maintenance, backup, or analytics modules.
+The Next.js dashboard includes a member profile, wallet and personal-bank
+balances, transaction history, bank profile creation and management, and an
+administrator console with server overview, member lookup, audited exact-balance
+setting, and bank membership reassignment. The dashboard uses the same
+PostgreSQL tables as the Discord bot. It does not include future access-control,
+blocking, maintenance, backup, or analytics modules.
 
 ## Local development
 
@@ -34,6 +35,15 @@ variables only. Never expose them through a `NEXT_PUBLIC_` variable.
   frontend origin.
 - Exact balance changes require a reason and create both an economy-history
   record and an admin audit record in the same database transaction.
+- Bank images are validated PNG, JPEG, GIF, or WebP uploads (8 MB maximum) and
+  stored in PostgreSQL. Dashboard profile updates do not depend on Discord
+  message attachments or ephemeral container storage.
+- Only bank owners can create, edit, or disband their own bank from the
+  dashboard. Disbanding requires an empty shared vault and exact-name
+  confirmation.
+- Administrator bank reassignment is guild-scoped, blocks bank owners, records
+  an audit event, cancels pending invitations, and attempts to DM the member.
+  It does not change wallet balances or bank vault balances.
 - Member-facing profile and history endpoints only return the signed-in
   member's own data. The admin lookup searches current guild members.
 
@@ -46,9 +56,14 @@ variables only. Never expose them through a `NEXT_PUBLIC_` variable.
 | `POST /auth/logout` | Signed-in member, CSRF protected |
 | `GET /api/me` | Own profile and balances |
 | `GET /api/me/transactions` | Own paginated history |
+| `GET /api/me/bank` | Own bank membership and profile |
+| `POST`, `PUT`, `DELETE /api/me/bank` | Own bank management, CSRF protected |
+| `GET /api/banks/{bank_id}/images/{slot}` | Public bank profile image |
 | `GET /api/admin/overview` | Current administrator |
+| `GET /api/admin/banks` | Current administrator |
 | `GET /api/admin/members?query=...` | Current administrator |
 | `POST /api/admin/members/{discord_user_id}/balance` | Current administrator, CSRF protected |
+| `POST /api/admin/members/{discord_user_id}/bank` | Current administrator, CSRF protected |
 
 Set `RELEASE_GUILD_ID` to the one guild served by the release. `DISCORD_GUILD_ID`
 is accepted as a development fallback. `DASHBOARD_API_URL` and

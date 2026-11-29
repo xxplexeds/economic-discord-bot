@@ -10,6 +10,7 @@ from dashboard import (
     _has_discord_administrator_permission,
     _session_cookie_options,
     _signed_state,
+    _validate_bank_image,
     _verify_state,
 )
 
@@ -72,6 +73,21 @@ class DashboardSecurityTests(unittest.TestCase):
         ):
             with self.subTest(payload=invalid), self.assertRaises(ValidationError):
                 BalanceSetRequest(**invalid)
+
+    def test_bank_images_require_matching_supported_content_types(self):
+        _validate_bank_image(b"\x89PNG\r\n\x1a\nimage", "image/png")
+        _validate_bank_image(b"\xff\xd8\xffimage", "image/jpeg")
+        _validate_bank_image(b"GIF89aimage", "image/gif")
+        _validate_bank_image(b"RIFFxxxxWEBPimage", "image/webp")
+        with self.assertRaises(HTTPException):
+            _validate_bank_image(b"\x89PNG\r\n\x1a\nimage", "image/jpeg")
+        with self.assertRaises(HTTPException):
+            _validate_bank_image(b"<svg></svg>", "image/svg+xml")
+
+    def test_bank_image_upload_size_is_capped(self):
+        with self.assertRaises(HTTPException) as error:
+            _validate_bank_image(b"x" * (8 * 1024 * 1024 + 1), "image/png")
+        self.assertEqual(error.exception.status_code, 413)
 
 
 if __name__ == "__main__":

@@ -44,7 +44,7 @@ if frontend_url:
         CORSMiddleware,
         allow_origins=[frontend_url.rstrip("/")],
         allow_credentials=True,
-        allow_methods=["GET", "POST", "OPTIONS"],
+        allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
         allow_headers=["Content-Type", "X-CSRF-Token"],
     )
 

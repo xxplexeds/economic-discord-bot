@@ -55,14 +55,14 @@ Deploy the repository as separate Railway services:
 For both application services, a Railway reference such as `${{Postgres.DATABASE_URL}}` can be used when the database service is named `Postgres`.
 
 The `/bank` group supports shared server vaults, owner-approved member deposits
-and withdrawals, and owner-purchased storage upgrades. Shared bank funds are
-separate from each member's personal bank account; deposits and withdrawals
-move currency between the shared vault and the member's wallet. `/bank create`
-opens a form for a required name and optional description, banner, and logo;
-owners can confirm and use `/bank edit` to update the profile.
+and withdrawals, and owner-purchased storage upgrades. Create and disband banks
+from the dashboard, which stores bank banners and logos in PostgreSQL. Dashboard
+administrators can also reassign members between banks without changing member
+balances or shared vaults. Shared bank funds remain separate from each member's
+personal bank account.
 
 The initial web dashboard milestone provides Discord OAuth login, member
-balances and transaction history, an admin overview and member lookup, and
-audited exact-balance setting. See [docs/DASHBOARD.md](docs/DASHBOARD.md) for
-OAuth configuration and local development. Deployment is not configured by
-this repository.
+balances and transaction history, bank profile management, an admin overview
+and member lookup, audited exact-balance setting, and member bank reassignment.
+See [docs/DASHBOARD.md](docs/DASHBOARD.md) for OAuth configuration and local
+development. Deployment is not configured by this repository.

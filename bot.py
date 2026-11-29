@@ -937,20 +937,6 @@ class BankCreateModal(discord.ui.Modal):
         )
 
 
-@bank_group.command(name="create", description="Open the bank creation form.")
-@app_commands.guild_only()
-async def bank_create(interaction: discord.Interaction) -> None:
-    if interaction.guild is None:
-        await interaction.response.send_message(
-            "Banks are only available in a server.",
-            ephemeral=True,
-        )
-        return
-    await interaction.response.send_modal(
-        BankCreateModal(interaction.guild.id, interaction.user.id)
-    )
-
-
 class BankEditModal(discord.ui.Modal):
     def __init__(self, guild_id: int, owner_discord_id: int, bank: Bank) -> None:
         super().__init__(title="Edit your bank")
@@ -1358,7 +1344,7 @@ async def bank_view(
         message = (
             f"No bank named **{discord.utils.escape_markdown(bank_name)}** exists in this server."
             if bank_name
-            else "You are not in a bank yet. Create one with `/bank create` or view a bank by name."
+            else "You are not in a bank yet. Create one from the Fihcoin dashboard or view a bank by name."
         )
         await interaction.followup.send(message)
         return
@@ -1618,33 +1604,6 @@ async def bank_leave(interaction: discord.Interaction) -> None:
         return
     await interaction.followup.send(
         f"You left **{discord.utils.escape_markdown(bank_name)}**."
-    )
-
-
-@bank_group.command(name="disband", description="Disband the bank you own.")
-@app_commands.guild_only()
-@app_commands.describe(confirmation_name="Type your bank's exact name to confirm.")
-async def bank_disband(interaction: discord.Interaction, confirmation_name: str) -> None:
-    if interaction.guild is None:
-        await interaction.response.send_message("Banks are only available in a server.")
-        return
-    await interaction.response.defer(thinking=True)
-    try:
-        bank_name = await disband_bank(
-            interaction.guild.id,
-            interaction.user.id,
-            confirmation_name,
-        )
-    except BankError as error:
-        await interaction.followup.send(str(error))
-        return
-    except Exception:
-        logger.exception("Failed to disband bank for user %s", interaction.user.id)
-        await interaction.followup.send("I couldn't disband that bank right now.")
-        return
-    await interaction.followup.send(
-        f"🏰 **{discord.utils.escape_markdown(bank_name)}** was disbanded. "
-        "Its members and pending invites were removed."
     )
 
 
