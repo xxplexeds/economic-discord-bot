@@ -184,12 +184,12 @@ export default function Home() {
     setError("");
     try {
       const signedIn = await apiRequest<Auth>("/auth/me");
+      setAuth(signedIn);
       const [profile, history, memberBank] = await Promise.all([
         apiRequest<Dashboard>("/api/me"),
         apiRequest<TransactionPage>(`/api/me/transactions?limit=8&offset=${offset}`),
         apiRequest<{ bank: BankProfile | null }>("/api/me/bank"),
       ]);
-      setAuth(signedIn);
       setDashboard(profile);
       setTransactions(history);
       setPageOffset(offset);
@@ -231,11 +231,14 @@ export default function Home() {
         setBanks([]);
       }
     } catch (requestError) {
-      setError(requestError instanceof ApiError && requestError.status === 401 ? "" : errorText(requestError));
-      setAuth(null);
-      setDashboard(null);
-      setTransactions(null);
-      setBankProfile(null);
+      const sessionExpired = requestError instanceof ApiError && requestError.status === 401;
+      setError(sessionExpired ? "" : errorText(requestError));
+      if (sessionExpired) {
+        setAuth(null);
+        setDashboard(null);
+        setTransactions(null);
+        setBankProfile(null);
+      }
     } finally {
       setBusy(false);
     }
@@ -623,7 +626,7 @@ export default function Home() {
     return <main className="loading-screen"><span className="brand-mark">F</span><p>Loading your economy...</p></main>;
   }
 
-  if (!auth || !dashboard) {
+  if (!auth) {
     return (
       <main className="login-screen">
         <div className="login-card">
@@ -637,6 +640,17 @@ export default function Home() {
         </div>
         <div className="login-orbit orbit-one" />
         <div className="login-orbit orbit-two" />
+      </main>
+    );
+  }
+
+  if (!dashboard) {
+    return (
+      <main className="loading-screen">
+        <span className="brand-mark">F</span>
+        <p>{error || "Your session is active, but dashboard data could not be loaded."}</p>
+        <button className="button primary" onClick={() => void loadPage(pageOffset)}>Retry</button>
+        <button className="button secondary" onClick={() => void signOut()}>Sign out</button>
       </main>
     );
   }
