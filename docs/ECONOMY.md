@@ -28,6 +28,11 @@ Bank limits and the exact deposit/withdrawal rules still need to be decided.
 - `/give member amount` transfers currency from the sender's wallet to another current server member.
 - A sender may give at most 10,000 Fihcoins total in any rolling 12-hour period. Gifts are limited by the sender's remaining allowance in that window.
 - Successful rewards and gifts are recorded in transaction history and applied atomically with wallet changes.
+- The dashboard's Access Control panel can optionally restrict `/balance`,
+  `/daily`, `/give`, `/shop`, and `/inventory` to the designated manager and
+  members with assigned tester roles. The restriction is enabled by default
+  until the commands are ready for public release; tester roles are independent
+  of `/add` and `/subtract` access.
 
 ## Shop
 

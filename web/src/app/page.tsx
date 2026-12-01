@@ -66,6 +66,7 @@ type BankProfile = {
 };
 type BankSummary = { id: string; name: string; owner_id: string; member_count: number };
 type BalanceCommandRole = { id: string; name: string; position: number; assigned: boolean };
+type EconomyTestAccess = { enabled: boolean; roles: BalanceCommandRole[] };
 type ShopRole = { id: string; name: string; position: number };
 type ShopItem = {
   id: string;
@@ -142,6 +143,8 @@ export default function Home() {
   const [banks, setBanks] = useState<BankSummary[]>([]);
   const [commandRoles, setCommandRoles] = useState<BalanceCommandRole[]>([]);
   const [roleToAssign, setRoleToAssign] = useState("");
+  const [economyTestAccess, setEconomyTestAccess] = useState<EconomyTestAccess | null>(null);
+  const [testerRoleToAssign, setTesterRoleToAssign] = useState("");
   const [shopItems, setShopItems] = useState<ShopItem[]>([]);
   const [shopRoles, setShopRoles] = useState<ShopRole[]>([]);
   const [editingShopItem, setEditingShopItem] = useState<ShopItem | null>(null);
@@ -194,14 +197,21 @@ export default function Home() {
       setBankName(memberBank.bank?.name || "");
       setBankDescription(memberBank.bank?.description || "");
       if (signedIn.can_manage_balance_command_roles) {
-        const roleAccess = await apiRequest<{ roles: BalanceCommandRole[] }>(
-          "/api/admin/balance-command-roles",
-        );
+        const [roleAccess, testAccess] = await Promise.all([
+          apiRequest<{ roles: BalanceCommandRole[] }>("/api/admin/balance-command-roles"),
+          apiRequest<EconomyTestAccess>("/api/admin/economy-test-access"),
+        ]);
         setCommandRoles(roleAccess.roles);
         setRoleToAssign(roleAccess.roles.find((role) => !role.assigned)?.id || "");
+        setEconomyTestAccess(testAccess);
+        setTesterRoleToAssign(
+          testAccess.roles.find((role) => !role.assigned)?.id || "",
+        );
       } else {
         setCommandRoles([]);
         setRoleToAssign("");
+        setEconomyTestAccess(null);
+        setTesterRoleToAssign("");
       }
       if (signedIn.can_manage_shop) {
         await loadShopData();
@@ -433,6 +443,75 @@ export default function Home() {
     }
   }
 
+  async function reloadEconomyTestAccess() {
+    const access = await apiRequest<EconomyTestAccess>("/api/admin/economy-test-access");
+    setEconomyTestAccess(access);
+    setTesterRoleToAssign(access.roles.find((role) => !role.assigned)?.id || "");
+  }
+
+  async function setEconomyTestAccessEnabled(enabled: boolean) {
+    if (!auth || !economyTestAccess) return;
+    setSaving(true);
+    setError("");
+    setNotice("");
+    try {
+      await apiRequest("/api/admin/economy-test-access", {
+        method: "PUT",
+        headers: { "X-CSRF-Token": auth.csrf_token },
+        body: JSON.stringify({ enabled }),
+      });
+      await reloadEconomyTestAccess();
+      setNotice(enabled
+        ? "Tester-only access is enabled for member economy commands."
+        : "Member economy commands are available to everyone.");
+    } catch (requestError) {
+      setError(errorText(requestError));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function assignTesterRole(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!auth || !testerRoleToAssign) return;
+    setSaving(true);
+    setError("");
+    setNotice("");
+    try {
+      await apiRequest("/api/admin/economy-test-access/roles", {
+        method: "POST",
+        headers: { "X-CSRF-Token": auth.csrf_token },
+        body: JSON.stringify({ role_id: testerRoleToAssign }),
+      });
+      await reloadEconomyTestAccess();
+      setNotice("Tester role access updated.");
+    } catch (requestError) {
+      setError(errorText(requestError));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function revokeTesterRole(role: BalanceCommandRole) {
+    if (!auth) return;
+    if (!window.confirm(`Remove beta tester access from the ${role.name} role?`)) return;
+    setSaving(true);
+    setError("");
+    setNotice("");
+    try {
+      await apiRequest(`/api/admin/economy-test-access/roles/${role.id}`, {
+        method: "DELETE",
+        headers: { "X-CSRF-Token": auth.csrf_token },
+      });
+      await reloadEconomyTestAccess();
+      setNotice(`Removed beta tester access from ${role.name}.`);
+    } catch (requestError) {
+      setError(errorText(requestError));
+    } finally {
+      setSaving(false);
+    }
+  }
+
   function resetShopForm() {
     setEditingShopItem(null);
     setShopName("");
@@ -572,7 +651,7 @@ export default function Home() {
         {(auth.is_admin || auth.can_manage_balance_command_roles || auth.can_manage_shop) && <div className="nav-label admin-label">MANAGEMENT</div>}
         {auth.is_admin && <a className="nav-item" href="#admin"><span className="nav-icon">⌘</span> Admin console</a>}
         {auth.can_manage_shop && <a className="nav-item" href="#shop"><span className="nav-icon">🛍</span> Shop management</a>}
-        {auth.can_manage_balance_command_roles && <a className="nav-item" href="#balance-access"><span className="nav-icon">⌘</span> Balance access</a>}
+        {auth.can_manage_balance_command_roles && <a className="nav-item" href="#balance-access"><span className="nav-icon">⌘</span> Access control</a>}
         <div className="sidebar-bottom">
           <div className="server-chip"><span className="status-dot" /> Connected to your server</div>
           <button className="nav-item logout-button" onClick={() => void signOut()}><span className="nav-icon">↪</span> Sign out</button>
@@ -770,7 +849,7 @@ export default function Home() {
           </article>
         </section>}
         {auth.can_manage_balance_command_roles && <section id="balance-access" className="admin-section">
-          <div className="section-title"><div><p className="eyebrow">COMMAND PERMISSIONS</p><h2>Balance command access</h2></div><span className="admin-badge">OWNER CONTROL</span></div>
+          <div className="section-title"><div><p className="eyebrow">COMMAND PERMISSIONS</p><h2>Access control</h2></div><span className="admin-badge">OWNER CONTROL</span></div>
           <article className="panel lookup-panel">
             <div className="panel-heading"><div><p className="eyebrow">/ADD · /SUBTRACT</p><h3>Assign Discord roles</h3></div><span className="panel-symbol">⌘</span></div>
             <p className="muted">Only your Discord account and members with an assigned role can change balances using these commands. Discord administrators do not receive access automatically. Only your account can change this list.</p>
@@ -788,6 +867,35 @@ export default function Home() {
                 <button className="button danger" type="button" onClick={() => void revokeCommandRole(role)} disabled={saving}>{saving ? "Saving..." : "Remove access"}</button>
               </div>)}
             </div>
+          </article>
+          <article className="panel lookup-panel">
+            <div className="panel-heading"><div><p className="eyebrow">BETA TESTING</p><h3>Member economy command access</h3></div><span className="panel-symbol">◉</span></div>
+            <p className="muted">When enabled, only your account and members with an assigned tester role can use `/balance`, `/daily`, `/give`, `/shop`, and `/inventory`. Turn it off to make those commands available to everyone. This setting does not affect `/add` or `/subtract`.</p>
+            <label className="economy-test-toggle">
+              <input
+                type="checkbox"
+                checked={economyTestAccess?.enabled || false}
+                onChange={(event) => void setEconomyTestAccessEnabled(event.target.checked)}
+                disabled={saving || !economyTestAccess}
+              />
+              <span><strong>Limit commands to beta testers</strong><small>{economyTestAccess?.enabled ? "Tester-only mode is enabled." : "Commands are currently public."}</small></span>
+            </label>
+            {economyTestAccess && <>
+              <form className="search-form" onSubmit={(event) => void assignTesterRole(event)}>
+                <select aria-label="Role to authorize for beta testing" value={testerRoleToAssign} onChange={(event) => setTesterRoleToAssign(event.target.value)} required>
+                  <option value="">Choose a tester role</option>
+                  {economyTestAccess.roles.filter((role) => !role.assigned).map((role) => <option key={role.id} value={role.id}>{role.name}</option>)}
+                </select>
+                <button className="button primary" type="submit" disabled={saving || !testerRoleToAssign}>{saving ? "Saving..." : "Allow role"}</button>
+              </form>
+              <div className="access-role-list">
+                <h4>Assigned tester roles</h4>
+                {!economyTestAccess.roles.some((role) => role.assigned) ? <p className="muted">No tester roles assigned. Only your account can use these commands while tester-only mode is enabled.</p> : economyTestAccess.roles.filter((role) => role.assigned).map((role) => <div className="access-role-row" key={role.id}>
+                  <span><strong>{role.name}</strong><small>{role.id}</small></span>
+                  <button className="button danger" type="button" onClick={() => void revokeTesterRole(role)} disabled={saving}>{saving ? "Saving..." : "Remove access"}</button>
+                </div>)}
+              </div>
+            </>}
           </article>
         </section>}
         <footer className="page-footer"><span>FIHCOIN ECONOMY</span><span>Balances and history update from the live server economy.</span></footer>

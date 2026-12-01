@@ -214,6 +214,11 @@ td:first-child { display: flex; align-items: center; gap: 9px; text-transform: c
 .access-role-list h4 { margin: 0 0 9px; font: 600 12px var(--display); }
 .access-role-list > .muted { font-size: 10px; }
 .access-role-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; border-bottom: 1px solid #ffffff0b; padding: 9px 0; }
+.economy-test-toggle { display: flex; align-items: center; gap: 11px; margin: 14px 0; border: 1px solid var(--line); border-radius: 9px; padding: 12px; background: #101b18; cursor: pointer; }
+.economy-test-toggle input { width: 17px; height: 17px; margin: 0; accent-color: var(--mint); }
+.economy-test-toggle span { display: grid; gap: 4px; }
+.economy-test-toggle strong { font-size: 11px; }
+.economy-test-toggle small { color: var(--soft); font-size: 10px; }
 .shop-item-row { display: flex; align-items: center; justify-content: space-between; gap: 14px; border-bottom: 1px solid #ffffff0b; padding: 11px 0; }
 .shop-item-summary { display: grid; min-width: 0; flex: 1; gap: 5px; }
 .shop-item-summary strong { overflow-wrap: anywhere; font-size: 11px; }

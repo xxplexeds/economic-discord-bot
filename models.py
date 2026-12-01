@@ -304,6 +304,34 @@ class BalanceCommandRoleGrant(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 
 
+class EconomyTestAccessSettings(Base):
+    """Guild-wide beta access switch for member economy commands."""
+    __tablename__ = "economy_test_access_settings"
+    guild_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default="true")
+    updated_by: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        onupdate=func.now(),
+        nullable=False,
+    )
+
+
+class EconomyTestRoleGrant(Base):
+    """Roles allowed to use member economy commands while beta access is enabled."""
+    __tablename__ = "economy_test_role_grants"
+    __table_args__ = (
+        UniqueConstraint("guild_id", "discord_role_id", name="uq_economy_test_role_grant"),
+    )
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    guild_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    discord_role_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    granted_by: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default="true")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+
 class BlockedUser(Base):
     """Economy-level block; this is not a Discord server ban."""
     __tablename__ = "blocked_users"
