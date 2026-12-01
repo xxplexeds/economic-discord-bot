@@ -1,13 +1,17 @@
+import asyncio
 import unittest
 from decimal import Decimal
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
 
 from balance_access import (
     BALANCE_COMMAND_MANAGER_DISCORD_ID,
     can_manage_balance_command_roles,
     can_run_balance_commands,
+    can_run_economy_test_commands,
 )
 from bot import (
+    _ensure_economy_command_access,
     _parse_admin_adjustment_amount,
     _parse_gift_amount,
     add_balance,
@@ -22,7 +26,12 @@ from economy import (
     gift_limit_remaining,
     random_daily_reward_amount,
 )
-from models import BalanceCommandRoleGrant, DailyRewardClaim
+from models import (
+    BalanceCommandRoleGrant,
+    DailyRewardClaim,
+    EconomyTestAccessSettings,
+    EconomyTestRoleGrant,
+)
 
 
 class BalanceCommandTests(unittest.TestCase):
@@ -40,6 +49,58 @@ class BalanceCommandTests(unittest.TestCase):
         )
         self.assertTrue(can_run_balance_commands(123, [10, 20], {20}))
         self.assertFalse(can_run_balance_commands(123, [10], {20}))
+
+    def test_economy_commands_are_public_until_beta_access_is_enabled(self):
+        self.assertTrue(
+            can_run_economy_test_commands(
+                123,
+                [],
+                enabled=False,
+                assigned_role_ids=set(),
+            )
+        )
+
+    def test_enabled_economy_beta_access_requires_a_tester_role_or_manager(self):
+        self.assertTrue(
+            can_run_economy_test_commands(
+                123,
+                [10, 20],
+                enabled=True,
+                assigned_role_ids={20},
+            )
+        )
+        self.assertFalse(
+            can_run_economy_test_commands(
+                123,
+                [10],
+                enabled=True,
+                assigned_role_ids={20},
+            )
+        )
+        self.assertTrue(
+            can_run_economy_test_commands(
+                BALANCE_COMMAND_MANAGER_DISCORD_ID,
+                [],
+                enabled=True,
+                assigned_role_ids=set(),
+            )
+        )
+
+    def test_economy_command_denial_is_private(self):
+        response = SimpleNamespace(send_message=AsyncMock())
+        interaction = SimpleNamespace(
+            guild=SimpleNamespace(id=1),
+            user=SimpleNamespace(id=123, roles=[SimpleNamespace(id=10)]),
+            response=response,
+        )
+        with patch(
+            "bot.has_economy_test_command_access",
+            new=AsyncMock(return_value=False),
+        ):
+            allowed = asyncio.run(_ensure_economy_command_access(interaction))
+
+        self.assertFalse(allowed)
+        self.assertTrue(response.send_message.await_args.kwargs["ephemeral"])
 
     def test_adjustment_amount_requires_positive_cent_precision(self):
         self.assertEqual(_parse_admin_adjustment_amount("123.45"), Decimal("123.45"))
@@ -86,6 +147,18 @@ class BalanceCommandTests(unittest.TestCase):
             {column.name for column in unique_constraint.columns},
             {"guild_id", "discord_role_id"},
         )
+
+    def test_economy_test_role_grants_are_guild_scoped_and_unique(self):
+        unique_constraint = next(
+            constraint
+            for constraint in EconomyTestRoleGrant.__table__.constraints
+            if constraint.name == "uq_economy_test_role_grant"
+        )
+        self.assertEqual(
+            {column.name for column in unique_constraint.columns},
+            {"guild_id", "discord_role_id"},
+        )
+        self.assertTrue(EconomyTestAccessSettings.enabled.default.arg)
 
     def test_daily_claims_are_unique_per_member_and_utc_date(self):
         unique_constraint = next(

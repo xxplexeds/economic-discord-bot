@@ -12,7 +12,10 @@ from discord import app_commands
 from discord.ext import commands
 
 from bank_images import center_crop_bank_banner
-from balance_access import has_balance_command_access
+from balance_access import (
+    has_balance_command_access,
+    has_economy_test_command_access,
+)
 from banks import (
     BankDetails,
     BankError,
@@ -2175,6 +2178,38 @@ async def subtract_balance(
     )
 
 
+async def _ensure_economy_command_access(
+    interaction: discord.Interaction,
+) -> bool:
+    if interaction.guild is None:
+        return True
+    try:
+        allowed = await has_economy_test_command_access(
+            interaction.guild.id,
+            interaction.user.id,
+            [role.id for role in getattr(interaction.user, "roles", [])],
+        )
+    except Exception:
+        logger.exception(
+            "Failed to verify economy tester access for user %s in guild %s",
+            interaction.user.id,
+            interaction.guild.id,
+        )
+        await interaction.response.send_message(
+            "I couldn't verify tester access right now. Please try again shortly.",
+            ephemeral=True,
+        )
+        return False
+
+    if not allowed:
+        await interaction.response.send_message(
+            "These Fihcoin economy commands are currently limited to approved testers.",
+            ephemeral=True,
+        )
+        return False
+    return True
+
+
 @bot.tree.command(
     name="daily",
     description="Claim a random daily reward of 300–1,000 Fihcoins.",
@@ -2188,6 +2223,8 @@ async def daily_reward_command(interaction: discord.Interaction) -> None:
         )
         return
 
+    if not await _ensure_economy_command_access(interaction):
+        return
     await interaction.response.defer(thinking=True)
     try:
         amount, wallet_balance, next_reset = await claim_daily_reward(
@@ -2238,6 +2275,8 @@ async def give(
         )
         return
 
+    if not await _ensure_economy_command_access(interaction):
+        return
     await interaction.response.defer(thinking=True)
     try:
         gift_amount = _parse_gift_amount(amount)
@@ -2282,6 +2321,8 @@ async def shop(interaction: discord.Interaction) -> None:
             ephemeral=True,
         )
         return
+    if not await _ensure_economy_command_access(interaction):
+        return
     await interaction.response.defer(ephemeral=True, thinking=True)
     try:
         items = await list_active_shop_items(interaction.guild.id)
@@ -2317,6 +2358,8 @@ async def inventory(interaction: discord.Interaction) -> None:
             "Your Fihcoin inventory is only available in a server.",
             ephemeral=True,
         )
+        return
+    if not await _ensure_economy_command_access(interaction):
         return
     await interaction.response.defer(ephemeral=True, thinking=True)
     try:
@@ -2383,6 +2426,8 @@ async def balance(
         )
         return
 
+    if not await _ensure_economy_command_access(interaction):
+        return
     target = user or interaction.user
     await interaction.response.defer(thinking=True)
 

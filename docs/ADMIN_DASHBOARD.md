@@ -9,7 +9,7 @@ A member may access management commands and website management APIs if any of th
 - Their Discord User ID has an active explicit management grant.
 - They have a Discord Role ID with an active explicit management grant.
 
-User and role grants are scoped to the configured Release 1 guild. The same policy protects Discord management commands and website APIs. The backend must verify the user's identity, current guild membership, and current roles; hiding UI controls is not authorization. Regular economy commands remain available to eligible members.
+User and role grants are scoped to the configured Release 1 guild. The same policy protects Discord management commands and website APIs. The backend must verify the user's identity, current guild membership, and current roles; hiding UI controls is not authorization.
 
 Balance adjustment commands `/add` and `/subtract` use a separate, stricter
 allowlist: Discord user `777341204047331348` is always allowed, and only that
@@ -17,6 +17,17 @@ user can assign or revoke per-guild Discord roles through the dashboard. Regular
 Discord Administrator permission and general dashboard-management grants do not
 grant access to these two commands. Each adjustment is recorded in economy
 history and the admin audit log.
+
+## Economy command beta access
+
+The Access Control panel can optionally restrict `/balance`, `/daily`, `/give`,
+`/shop`, and `/inventory` to beta testers. Beta access is enabled by default so
+the commands are not public before release. When enabled, only user
+`777341204047331348` and members with an assigned tester role can use them;
+Discord Administrator permission alone does not grant tester access. Turning
+beta access off makes the commands public. Tester-role assignments are separate
+from the roles authorized for `/add` and `/subtract`, and remain configured
+while beta access is disabled.
 
 The shop management panel uses that same manager-and-assigned-role allowlist.
 Authorized members can create, edit, activate, and deactivate shop listings;

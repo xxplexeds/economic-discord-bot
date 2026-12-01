@@ -74,6 +74,9 @@ variables only. Never expose them through a `NEXT_PUBLIC_` variable.
 | `GET /api/admin/balance-command-roles` | User `777341204047331348` |
 | `POST /api/admin/balance-command-roles` | User `777341204047331348`, CSRF protected |
 | `DELETE /api/admin/balance-command-roles/{role_id}` | User `777341204047331348`, CSRF protected |
+| `GET`, `PUT /api/admin/economy-test-access` | User `777341204047331348`; updates are CSRF protected |
+| `POST /api/admin/economy-test-access/roles` | User `777341204047331348`, CSRF protected |
+| `DELETE /api/admin/economy-test-access/roles/{role_id}` | User `777341204047331348`, CSRF protected |
 | `GET /api/admin/shop` | Balance-command manager or assigned role |
 | `POST /api/admin/shop/items` | Balance-command manager or assigned role, CSRF protected |
 | `PUT /api/admin/shop/items/{item_id}` | Balance-command manager or assigned role, CSRF protected |

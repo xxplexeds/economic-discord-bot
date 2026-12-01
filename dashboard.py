@@ -42,6 +42,8 @@ from models import (
     AdminRoleGrant,
     AdminUserGrant,
     DashboardSession,
+    EconomyTestAccessSettings,
+    EconomyTestRoleGrant,
     EconomyTransaction,
     Player,
     ShopItem,
@@ -1059,6 +1061,47 @@ class BalanceCommandRoleRequest(BaseModel):
     role_id: int = Field(gt=0)
 
 
+@router.get("/api/admin/economy-test-access")
+async def get_economy_test_access(
+    request: Request,
+    context: MemberContext = Depends(get_member_context),
+    db: AsyncSession = Depends(get_session),
+) -> dict[str, Any]:
+    _require_balance_access_manager(context)
+    guild_id = context.session.guild_id
+    roles = await _discord_request(request, f"/guilds/{guild_id}/roles")
+    settings = await db.get(EconomyTestAccessSettings, guild_id)
+    grants = await db.scalars(
+        select(EconomyTestRoleGrant.discord_role_id).where(
+            EconomyTestRoleGrant.guild_id == guild_id,
+            EconomyTestRoleGrant.is_active.is_(True),
+        )
+    )
+    granted_role_ids = set(grants.all())
+    return {
+        "enabled": settings.enabled if settings is not None else True,
+        "roles": [
+            {
+                "id": str(role["id"]),
+                "name": role.get("name", "Unknown role"),
+                "position": int(role.get("position", 0)),
+                "assigned": int(role["id"]) in granted_role_ids,
+            }
+            for role in roles
+            if str(role.get("id")) != str(guild_id)
+            and not role.get("managed", False)
+        ],
+    }
+
+
+class EconomyTestAccessRequest(BaseModel):
+    enabled: bool
+
+
+class EconomyTestRoleRequest(BaseModel):
+    role_id: int = Field(gt=0)
+
+
 class ShopItemRequest(BaseModel):
     name: str = Field(min_length=1, max_length=80)
     emoji: str = Field(min_length=1, max_length=60)
@@ -1353,6 +1396,134 @@ async def revoke_balance_command_role(
             guild_id=context.session.guild_id,
             actor_discord_id=context.session.discord_user_id,
             action="balance_command_role_revoked",
+            target_type="discord_role",
+            target_id=str(role_id),
+        )
+    )
+    await db.commit()
+    return {"role_id": str(role_id), "revoked": True}
+
+
+@router.put("/api/admin/economy-test-access")
+async def set_economy_test_access(
+    payload: EconomyTestAccessRequest,
+    request: Request,
+    context: MemberContext = Depends(get_member_context),
+    db: AsyncSession = Depends(get_session),
+    csrf_token: Optional[str] = Header(default=None, alias="X-CSRF-Token"),
+) -> dict[str, bool]:
+    _require_balance_access_manager(context)
+    _require_csrf(request, csrf_token)
+    await db.execute(
+        pg_insert(EconomyTestAccessSettings)
+        .values(
+            guild_id=context.session.guild_id,
+            enabled=payload.enabled,
+            updated_by=context.session.discord_user_id,
+        )
+        .on_conflict_do_update(
+            index_elements=[EconomyTestAccessSettings.guild_id],
+            set_={
+                "enabled": payload.enabled,
+                "updated_by": context.session.discord_user_id,
+                "updated_at": func.now(),
+            },
+        )
+    )
+    db.add(
+        AdminAuditLog(
+            guild_id=context.session.guild_id,
+            actor_discord_id=context.session.discord_user_id,
+            action="economy_test_access_enabled" if payload.enabled else "economy_test_access_disabled",
+            target_type="guild",
+            target_id=str(context.session.guild_id),
+        )
+    )
+    await db.commit()
+    return {"enabled": payload.enabled}
+
+
+@router.post("/api/admin/economy-test-access/roles")
+async def grant_economy_test_role(
+    payload: EconomyTestRoleRequest,
+    request: Request,
+    context: MemberContext = Depends(get_member_context),
+    db: AsyncSession = Depends(get_session),
+    csrf_token: Optional[str] = Header(default=None, alias="X-CSRF-Token"),
+) -> dict[str, str]:
+    _require_balance_access_manager(context)
+    _require_csrf(request, csrf_token)
+    roles = await _discord_request(
+        request,
+        f"/guilds/{context.session.guild_id}/roles",
+    )
+    role = next(
+        (role for role in roles if int(role.get("id", 0)) == payload.role_id),
+        None,
+    )
+    if role is None or role.get("managed", False) or payload.role_id == context.session.guild_id:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="That assignable role does not exist in this server.",
+        )
+
+    await db.execute(
+        pg_insert(EconomyTestRoleGrant)
+        .values(
+            guild_id=context.session.guild_id,
+            discord_role_id=payload.role_id,
+            granted_by=context.session.discord_user_id,
+            is_active=True,
+        )
+        .on_conflict_do_update(
+            constraint="uq_economy_test_role_grant",
+            set_={
+                "granted_by": context.session.discord_user_id,
+                "is_active": True,
+            },
+        )
+    )
+    db.add(
+        AdminAuditLog(
+            guild_id=context.session.guild_id,
+            actor_discord_id=context.session.discord_user_id,
+            action="economy_test_role_granted",
+            target_type="discord_role",
+            target_id=str(payload.role_id),
+            details={"role_name": role.get("name", "")},
+        )
+    )
+    await db.commit()
+    return {"role_id": str(payload.role_id), "role_name": role.get("name", "")}
+
+
+@router.delete("/api/admin/economy-test-access/roles/{role_id}")
+async def revoke_economy_test_role(
+    role_id: int,
+    request: Request,
+    context: MemberContext = Depends(get_member_context),
+    db: AsyncSession = Depends(get_session),
+    csrf_token: Optional[str] = Header(default=None, alias="X-CSRF-Token"),
+) -> dict[str, Any]:
+    _require_balance_access_manager(context)
+    _require_csrf(request, csrf_token)
+    grant = await db.scalar(
+        select(EconomyTestRoleGrant)
+        .where(
+            EconomyTestRoleGrant.guild_id == context.session.guild_id,
+            EconomyTestRoleGrant.discord_role_id == role_id,
+            EconomyTestRoleGrant.is_active.is_(True),
+        )
+        .with_for_update()
+    )
+    if grant is None:
+        raise HTTPException(status_code=404, detail="That tester role is not currently assigned.")
+    grant.is_active = False
+    db.add(
+        AdminAuditLog(
+            guild_id=context.session.guild_id,
+            actor_discord_id=context.session.discord_user_id,
+            action="economy_test_role_revoked",
             target_type="discord_role",
             target_id=str(role_id),
         )
