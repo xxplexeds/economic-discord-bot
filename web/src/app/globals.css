@@ -39,6 +39,8 @@ button { color: inherit; }
 .button:disabled { opacity: .58; cursor: wait; }
 .primary { color: #092118; background: var(--mint); }
 .primary:hover:not(:disabled) { background: #9af4d3; }
+.secondary { border: 1px solid #344b43; color: var(--ink); background: #14221f; }
+.secondary:hover:not(:disabled) { background: #1b2d28; }
 .full { width: 100%; min-height: 49px; }
 .login-foot { margin: 21px 0 0; color: var(--soft); text-align: center; font-size: 11px; }
 .login-orbit { position: absolute; width: 450px; height: 450px; border: 1px solid #78e5be11; border-radius: 50%; pointer-events: none; }
@@ -112,9 +114,10 @@ button { color: inherit; }
 .profile-details strong { font-size: 11px; font-weight: 600; }
 .bank-management { margin-top: 13px; padding: 18px; }
 .bank-profile-preview { margin-top: 14px; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; background: #0e1817; }
-.bank-banner-preview { display: block; width: 100%; max-height: 220px; object-fit: cover; }
+.bank-banner-preview { display: block; width: 100%; aspect-ratio: 21 / 9; object-fit: cover; }
 .bank-profile-meta { display: flex; align-items: center; gap: 13px; padding: 13px; }
-.bank-logo-preview { width: 48px; height: 48px; border-radius: 12px; object-fit: cover; }
+.bank-profile-meta > div { flex: 1; min-width: 0; }
+.bank-logo-preview { flex: 0 0 64px; width: 64px; aspect-ratio: 1; border-radius: 10px; object-fit: cover; }
 .bank-profile-meta strong { font: 600 14px var(--display); }
 .bank-profile-meta p { margin: 4px 0; color: var(--muted); font-size: 11px; }
 .bank-profile-meta small, .bank-form small, .bank-disband-form small, .current-bank { color: var(--soft); font-size: 10px; }
@@ -178,6 +181,7 @@ td:first-child { display: flex; align-items: center; gap: 9px; text-transform: c
 .search-form { display: flex; align-items: center; gap: 10px; border: 1px solid #344642; border-radius: 9px; padding: 5px; background: #0e1817; }
 .search-form > span { padding-left: 9px; color: var(--soft); font-size: 17px; }
 .search-form input { flex: 1; min-width: 0; border: 0; outline: 0; color: var(--ink); background: transparent; font-size: 12px; }
+.search-form select { flex: 1; min-width: 0; min-height: 34px; border: 0; outline: 0; color: var(--ink); background: #0e1817; font-size: 12px; }
 .search-form .button { min-height: 34px; }
 .member-results { margin-top: 12px; border-top: 1px solid var(--line); }
 .member-row { width: 100%; display: flex; align-items: center; gap: 10px; border: 0; border-bottom: 1px solid #ffffff0b; padding: 10px 4px; background: transparent; text-align: left; cursor: pointer; }
@@ -197,10 +201,28 @@ td:first-child { display: flex; align-items: center; gap: 9px; text-transform: c
 .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 .balance-form label { position: relative; display: grid; gap: 6px; margin-bottom: 12px; color: #b4c2bf; font-size: 10px; }
 .balance-form input, .balance-form select { width: 100%; min-height: 38px; border: 1px solid #344b43; border-radius: 7px; outline: 0; padding: 0 10px; color: var(--ink); background: #0e1916; font-size: 11px; }
+.balance-form textarea { width: 100%; min-height: 72px; border: 1px solid #344b43; border-radius: 7px; outline: 0; padding: 9px 10px; color: var(--ink); background: #0e1916; font: 11px var(--body); resize: vertical; }
 .balance-form input:focus, .balance-form select:focus { border-color: var(--mint); }
+.balance-form textarea:focus { border-color: var(--mint); }
+.input-hint { color: var(--soft); font-size: 9px; font-weight: 400; }
 .input-suffix { position: absolute; right: 11px; top: 28px; color: var(--soft); font: 10px var(--mono); }
 .balance-form label:has(.input-suffix) input { padding-right: 35px; }
 .form-actions { display: flex; justify-content: space-between; align-items: center; gap: 12px; border-top: 1px solid #ffffff10; padding-top: 12px; color: var(--muted); font-size: 10px; }
+.shop-form-actions, .shop-item-actions { display: flex; align-items: center; gap: 8px; }
+.shop-role-hint { margin: -4px 0 12px; font-size: 9px; }
+.access-role-list { margin-top: 18px; border-top: 1px solid var(--line); padding-top: 12px; }
+.access-role-list h4 { margin: 0 0 9px; font: 600 12px var(--display); }
+.access-role-list > .muted { font-size: 10px; }
+.access-role-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; border-bottom: 1px solid #ffffff0b; padding: 9px 0; }
+.shop-item-row { display: flex; align-items: center; justify-content: space-between; gap: 14px; border-bottom: 1px solid #ffffff0b; padding: 11px 0; }
+.shop-item-summary { display: grid; min-width: 0; flex: 1; gap: 5px; }
+.shop-item-summary strong { overflow-wrap: anywhere; font-size: 11px; }
+.shop-item-summary small { color: var(--soft); font-size: 9px; overflow-wrap: anywhere; }
+.shop-inactive { color: #e6a894; font-size: 9px; font-weight: 500; }
+.access-role-row > span { display: grid; gap: 4px; }
+.access-role-row strong { font-size: 11px; }
+.access-role-row small { color: var(--soft); font: 9px var(--mono); }
+.access-role-row .button { min-height: 32px; font-size: 10px; }
 .page-footer { display: flex; justify-content: space-between; gap: 15px; margin-top: 28px; border-top: 1px solid var(--line); padding: 14px 0 0; color: var(--soft); font-size: 9px; }
 .page-footer span:first-child { font: 9px var(--mono); letter-spacing: .12em; }
 
@@ -210,6 +232,7 @@ td:first-child { display: flex; align-items: center; gap: 9px; text-transform: c
   .balance-grid { grid-template-columns: 1fr 1fr; }
   .balance-card.featured { grid-column: span 2; }
   .admin-stats { grid-template-columns: 1fr; }
+  .shop-item-row { align-items: flex-start; flex-direction: column; }
 }
 @media (max-width: 650px) {
   .app-shell { display: block; }

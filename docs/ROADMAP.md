@@ -75,7 +75,8 @@ This roadmap separates confirmed decisions from implemented functionality. A che
 - [x] Bank creation, invitations, membership, and ownership transfers.
 - [x] Shared vault deposits and withdrawals with private owner approval.
 - [x] Owner-purchased storage capacity upgrades and empty-vault disbanding.
-- [ ] Shop and other approved non-gambling features.
+- [x] Shop catalog, purchases, inventory, and optional Discord role rewards.
+- [ ] Other approved non-gambling features.
 
 ## Phase 9 — Production readiness
 

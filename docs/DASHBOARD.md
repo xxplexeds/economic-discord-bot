@@ -3,9 +3,8 @@
 The Next.js dashboard includes a member profile, wallet and personal-bank
 balances, transaction history, bank profile creation and management, and an
 administrator console with server overview, member lookup, audited exact-balance
-setting, and bank membership reassignment. The dashboard uses the same
-PostgreSQL tables as the Discord bot. It does not include future access-control,
-blocking, maintenance, backup, or analytics modules.
+setting, bank membership reassignment, and balance-command role access control.
+The dashboard uses the same PostgreSQL tables as the Discord bot.
 
 ## Local development
 
@@ -36,14 +35,22 @@ variables only. Never expose them through a `NEXT_PUBLIC_` variable.
 - Exact balance changes require a reason and create both an economy-history
   record and an admin audit record in the same database transaction.
 - Bank images are validated PNG, JPEG, GIF, or WebP uploads (8 MB maximum) and
-  stored in PostgreSQL. Dashboard profile updates do not depend on Discord
-  message attachments or ephemeral container storage.
+  stored in PostgreSQL. Banners are center-cropped to a 21:9 aspect ratio;
+  profile images display as square thumbnails. Dashboard profile updates do not
+  depend on Discord message attachments or ephemeral container storage.
 - Only bank owners can create, edit, or disband their own bank from the
   dashboard. Disbanding requires an empty shared vault and exact-name
   confirmation.
 - Administrator bank reassignment is guild-scoped, blocks bank owners, records
   an audit event, cancels pending invitations, and attempts to DM the member.
   It does not change wallet balances or bank vault balances.
+- Only Discord user `777341204047331348` can assign or revoke roles authorized
+  for `/add` and `/subtract`. These balance commands are restricted to that user
+  and active assigned roles; Discord Administrator permission alone does not
+  grant command access. Each adjustment requires a reason and atomically updates
+  the account, economy history, and admin audit log.
+- Role grants are scoped to the dashboard's configured guild. The API validates
+  roles against Discord and records grant/revoke actions in the audit log.
 - Member-facing profile and history endpoints only return the signed-in
   member's own data. The admin lookup searches current guild members.
 
@@ -64,6 +71,13 @@ variables only. Never expose them through a `NEXT_PUBLIC_` variable.
 | `GET /api/admin/members?query=...` | Current administrator |
 | `POST /api/admin/members/{discord_user_id}/balance` | Current administrator, CSRF protected |
 | `POST /api/admin/members/{discord_user_id}/bank` | Current administrator, CSRF protected |
+| `GET /api/admin/balance-command-roles` | User `777341204047331348` |
+| `POST /api/admin/balance-command-roles` | User `777341204047331348`, CSRF protected |
+| `DELETE /api/admin/balance-command-roles/{role_id}` | User `777341204047331348`, CSRF protected |
+| `GET /api/admin/shop` | Balance-command manager or assigned role |
+| `POST /api/admin/shop/items` | Balance-command manager or assigned role, CSRF protected |
+| `PUT /api/admin/shop/items/{item_id}` | Balance-command manager or assigned role, CSRF protected |
+| `PATCH /api/admin/shop/items/{item_id}/status` | Balance-command manager or assigned role, CSRF protected |
 
 Set `RELEASE_GUILD_ID` to the one guild served by the release. `DISCORD_GUILD_ID`
 is accepted as a development fallback. `DASHBOARD_API_URL` and

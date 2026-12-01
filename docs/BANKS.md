@@ -10,7 +10,8 @@ separate from members' personal bank accounts.
   description, banner, and logo. The creator becomes the owner.
 - Owners can update their bank profile and replace its banner or logo from the
   dashboard. Images accept PNG, JPEG, GIF, or WebP files up to 8 MB each and
-  are stored in PostgreSQL, rather than as Discord message attachments. Set
+  are stored in PostgreSQL, rather than as Discord message attachments. Banners
+  are center-cropped to 21:9; logos are shown as square profile images. Set
   `DASHBOARD_API_URL` on the bot service so `/bank view` can display these images.
 - Owners can disband their bank from the dashboard by entering its exact name.
   The shared vault must be empty.
@@ -22,9 +23,9 @@ separate from members' personal bank accounts.
 
 - `/bank edit` is owner-only and asks for confirmation before opening a form
   prefilled with the current name and description. An empty description clears
-  it; leaving either image upload empty keeps the current image. Updated profiles
-  are posted as a new bank card. Dashboard profile management is recommended for
-  image uploads.
+  it; leaving either image upload empty keeps the current image. New banner
+  uploads are center-cropped to 21:9. Updated profiles are posted as a new bank
+  card with the banner above the bank details and profile image.
 - `/bank invite member` lets the owner invite a server member.
 - `/bank invites` lists the caller's pending invitations.
 - `/bank accept bank_name` and `/bank decline bank_name` respond to invitations.

@@ -23,6 +23,12 @@ from sqlalchemy import case, func, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from balance_access import (
+    BALANCE_COMMAND_MANAGER_DISCORD_ID,
+    can_manage_balance_command_roles,
+    has_balance_command_access,
+)
+from bank_images import center_crop_bank_banner
 from banks import BankError, create_bank, disband_bank, update_bank_profile
 from database import get_session, session_scope
 from economy import get_player_profile, get_transaction_history_page, record_transaction
@@ -30,6 +36,7 @@ from models import (
     Account,
     AdminAuditLog,
     Bank,
+    BalanceCommandRoleGrant,
     BankInvite,
     BankMembership,
     AdminRoleGrant,
@@ -37,6 +44,7 @@ from models import (
     DashboardSession,
     EconomyTransaction,
     Player,
+    ShopItem,
 )
 
 logger = logging.getLogger("fihcoin.dashboard")
@@ -49,6 +57,7 @@ SESSION_LIFETIME = timedelta(days=7)
 OAUTH_STATE_LIFETIME = 600
 ADMINISTRATOR_PERMISSION = 1 << 3
 MAX_BALANCE = Decimal("999999999999999999.99")
+MANAGE_ROLES_PERMISSION = 1 << 28
 MAX_BANK_IMAGE_BYTES = 8 * 1024 * 1024
 BANK_IMAGE_TYPES = {"image/png", "image/jpeg", "image/gif", "image/webp"}
 
@@ -158,6 +167,90 @@ def _session_cookie_options(api_url: str, frontend_url: str) -> dict[str, Any]:
         "secure": secure,
         "samesite": "none" if secure and cross_site else "lax",
     }
+
+
+def _require_balance_access_manager(context: MemberContext) -> None:
+    if not can_manage_balance_command_roles(context.session.discord_user_id):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only the designated balance access manager can assign command roles.",
+        )
+
+
+async def _require_shop_access(context: MemberContext) -> None:
+    role_ids = [int(role_id) for role_id in context.member.get("roles", [])]
+    if not await has_balance_command_access(
+        context.session.guild_id,
+        context.session.discord_user_id,
+        role_ids,
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You are not authorized to manage the shop.",
+        )
+
+
+async def _shop_role_options(
+    request: Request,
+    guild_id: int,
+) -> tuple[list[dict[str, Any]], dict[int, str]]:
+    client_id = _environment("DISCORD_CLIENT_ID")
+    try:
+        bot_id = int(client_id)
+    except (TypeError, ValueError):
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="The Discord bot application ID is not configured.",
+        )
+    roles, bot_member = await asyncio.gather(
+        _discord_request(request, f"/guilds/{guild_id}/roles"),
+        _discord_request(request, f"/guilds/{guild_id}/members/{bot_id}"),
+    )
+    if bot_member is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="The Fihcoin bot is not a member of the configured server.",
+        )
+
+    role_names: dict[int, str] = {}
+    role_positions: dict[int, int] = {}
+    bot_permissions = 0
+    bot_role_ids = {int(role_id) for role_id in bot_member.get("roles", [])}
+    for role in roles:
+        role_id = int(role["id"])
+        role_names[role_id] = str(role.get("name", "Unknown role"))
+        role_positions[role_id] = int(role.get("position", 0))
+        if role_id in bot_role_ids:
+            bot_permissions |= int(role.get("permissions", 0))
+    bot_top_position = max(
+        (role_positions.get(role_id, 0) for role_id in bot_role_ids),
+        default=0,
+    )
+    can_assign_roles = bool(
+        bot_permissions & (MANAGE_ROLES_PERMISSION | ADMINISTRATOR_PERMISSION)
+    )
+    assignable_roles = [
+        {
+            "id": str(role["id"]),
+            "name": role_names[int(role["id"])],
+            "position": role_positions[int(role["id"])],
+        }
+        for role in roles
+        if can_assign_roles
+        and int(role["id"]) != guild_id
+        and not role.get("managed", False)
+        and role_positions[int(role["id"])] < bot_top_position
+    ]
+    assignable_roles.sort(key=lambda role: (role["position"], role["name"]))
+    return assignable_roles, role_names
+
+
+def _validate_shop_role(role_id: Optional[int], assignable_roles: list[dict[str, Any]]) -> None:
+    if role_id is not None and role_id not in {int(role["id"]) for role in assignable_roles}:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="Choose a role the bot is permitted to assign, or leave the role unset.",
+        )
 
 
 def _csrf_token(session_token: str) -> str:
@@ -477,6 +570,14 @@ async def auth_me(
             context.session.discord_user_id,
             context.member,
         ),
+        "can_manage_balance_command_roles": can_manage_balance_command_roles(
+            context.session.discord_user_id
+        ),
+        "can_manage_shop": await has_balance_command_access(
+            context.session.guild_id,
+            context.session.discord_user_id,
+            [int(role_id) for role_id in context.member.get("roles", [])],
+        ),
         "csrf_token": _csrf_token(session_token),
     }
 
@@ -538,7 +639,11 @@ def _validate_bank_image(data: bytes, content_type: str) -> None:
         )
 
 
-async def _read_bank_image(upload: Optional[UploadFile]) -> Optional[tuple[bytes, str]]:
+async def _read_bank_image(
+    upload: Optional[UploadFile],
+    *,
+    slot: Literal["banner", "logo"],
+) -> Optional[tuple[bytes, str]]:
     if upload is None:
         return None
     content_type = (upload.content_type or "").lower()
@@ -554,6 +659,19 @@ async def _read_bank_image(upload: Optional[UploadFile]) -> Optional[tuple[bytes
             detail="Each bank image must be 8 MB or smaller.",
         )
     _validate_bank_image(data, content_type)
+    if slot == "banner":
+        try:
+            data = center_crop_bank_banner(data, content_type)
+        except ValueError as error:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=str(error),
+            ) from error
+        if len(data) > MAX_BANK_IMAGE_BYTES:
+            raise HTTPException(
+                status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                detail="The cropped bank banner must be 8 MB or smaller.",
+            )
     return data, content_type
 
 
@@ -737,8 +855,8 @@ async def create_member_bank(
 ) -> dict[str, Any]:
     _require_csrf(request, csrf_token)
     banner_image, logo_image = await asyncio.gather(
-        _read_bank_image(banner),
-        _read_bank_image(logo),
+        _read_bank_image(banner, slot="banner"),
+        _read_bank_image(logo, slot="logo"),
     )
     try:
         bank = await create_bank(
@@ -768,8 +886,8 @@ async def edit_member_bank(
 ) -> dict[str, Any]:
     _require_csrf(request, csrf_token)
     banner_image, logo_image = await asyncio.gather(
-        _read_bank_image(banner),
-        _read_bank_image(logo),
+        _read_bank_image(banner, slot="banner"),
+        _read_bank_image(logo, slot="logo"),
     )
     try:
         bank = await update_bank_profile(
@@ -901,6 +1019,346 @@ async def list_guild_banks(
             for bank, member_count in rows.all()
         ]
     return {"items": items}
+
+
+@router.get("/api/admin/balance-command-roles")
+async def list_balance_command_roles(
+    request: Request,
+    context: MemberContext = Depends(get_member_context),
+    db: AsyncSession = Depends(get_session),
+) -> dict[str, Any]:
+    _require_balance_access_manager(context)
+    roles = await _discord_request(
+        request,
+        f"/guilds/{context.session.guild_id}/roles",
+    )
+    grants = await db.scalars(
+        select(BalanceCommandRoleGrant.discord_role_id).where(
+            BalanceCommandRoleGrant.guild_id == context.session.guild_id,
+            BalanceCommandRoleGrant.is_active.is_(True),
+        )
+    )
+    granted_role_ids = set(grants.all())
+    return {
+        "manager_id": str(BALANCE_COMMAND_MANAGER_DISCORD_ID),
+        "roles": [
+            {
+                "id": str(role["id"]),
+                "name": role.get("name", "Unknown role"),
+                "position": int(role.get("position", 0)),
+                "assigned": int(role["id"]) in granted_role_ids,
+            }
+            for role in roles
+            if str(role.get("id")) != str(context.session.guild_id)
+            and not role.get("managed", False)
+        ],
+    }
+
+
+class BalanceCommandRoleRequest(BaseModel):
+    role_id: int = Field(gt=0)
+
+
+class ShopItemRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+    emoji: str = Field(min_length=1, max_length=60)
+    description: str = Field(default="", max_length=500)
+    price: Decimal = Field(gt=0, max_digits=20, decimal_places=2)
+    stock: Optional[int] = Field(default=None, ge=0, le=2_147_483_647)
+    role_id: Optional[int] = Field(default=None, gt=0)
+
+    @field_validator("name")
+    @classmethod
+    def normalize_name(cls, value: str) -> str:
+        value = " ".join(value.split())
+        if not value:
+            raise ValueError("This field cannot be blank.")
+        return value
+
+    @field_validator("emoji")
+    @classmethod
+    def validate_emoji(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("This field cannot be blank.")
+        if "\n" in value or "\r" in value:
+            raise ValueError("Emoji must be a single line.")
+        return value
+
+    @field_validator("description")
+    @classmethod
+    def trim_description(cls, value: str) -> str:
+        return value.strip()
+
+
+class ShopItemStatusRequest(BaseModel):
+    is_active: bool
+
+
+def _shop_item_payload(item: ShopItem, role_names: dict[int, str]) -> dict[str, Any]:
+    return {
+        "id": str(item.id),
+        "name": item.name,
+        "emoji": item.emoji,
+        "description": item.description,
+        "price": str(item.price),
+        "stock": item.stock,
+        "role_id": str(item.discord_role_id) if item.discord_role_id else None,
+        "role_name": role_names.get(item.discord_role_id) if item.discord_role_id else None,
+        "is_active": item.is_active,
+    }
+
+
+@router.get("/api/admin/shop")
+async def list_shop_management_data(
+    request: Request,
+    context: MemberContext = Depends(get_member_context),
+    db: AsyncSession = Depends(get_session),
+) -> dict[str, Any]:
+    await _require_shop_access(context)
+    assignable_roles, role_names = await _shop_role_options(
+        request,
+        context.session.guild_id,
+    )
+    items = await db.scalars(
+        select(ShopItem)
+        .where(ShopItem.guild_id == context.session.guild_id)
+        .order_by(ShopItem.is_active.desc(), ShopItem.name, ShopItem.id)
+    )
+    return {
+        "items": [_shop_item_payload(item, role_names) for item in items.all()],
+        "roles": assignable_roles,
+    }
+
+
+@router.post("/api/admin/shop/items")
+async def create_shop_item(
+    payload: ShopItemRequest,
+    request: Request,
+    context: MemberContext = Depends(get_member_context),
+    db: AsyncSession = Depends(get_session),
+    csrf_token: Optional[str] = Header(default=None, alias="X-CSRF-Token"),
+) -> dict[str, str]:
+    await _require_shop_access(context)
+    _require_csrf(request, csrf_token)
+    assignable_roles, _ = await _shop_role_options(
+        request,
+        context.session.guild_id,
+    )
+    _validate_shop_role(payload.role_id, assignable_roles)
+
+    item = ShopItem(
+        guild_id=context.session.guild_id,
+        name=payload.name,
+        emoji=payload.emoji,
+        description=payload.description,
+        price=payload.price,
+        stock=payload.stock,
+        discord_role_id=payload.role_id,
+        created_by=context.session.discord_user_id,
+        updated_by=context.session.discord_user_id,
+    )
+    db.add(item)
+    await db.flush()
+    db.add(
+        AdminAuditLog(
+            guild_id=context.session.guild_id,
+            actor_discord_id=context.session.discord_user_id,
+            action="shop_item_created",
+            target_type="shop_item",
+            target_id=str(item.id),
+            details={
+                "name": payload.name,
+                "price": str(payload.price),
+                "stock": payload.stock,
+                "discord_role_id": payload.role_id,
+            },
+        )
+    )
+    await db.commit()
+    return {"id": str(item.id)}
+
+
+@router.put("/api/admin/shop/items/{item_id}")
+async def update_shop_item(
+    item_id: UUID,
+    payload: ShopItemRequest,
+    request: Request,
+    context: MemberContext = Depends(get_member_context),
+    db: AsyncSession = Depends(get_session),
+    csrf_token: Optional[str] = Header(default=None, alias="X-CSRF-Token"),
+) -> dict[str, str]:
+    await _require_shop_access(context)
+    _require_csrf(request, csrf_token)
+    assignable_roles, _ = await _shop_role_options(
+        request,
+        context.session.guild_id,
+    )
+    _validate_shop_role(payload.role_id, assignable_roles)
+
+    item = await db.scalar(
+        select(ShopItem)
+        .where(
+            ShopItem.guild_id == context.session.guild_id,
+            ShopItem.id == item_id,
+        )
+        .with_for_update()
+    )
+    if item is None:
+        raise HTTPException(status_code=404, detail="Shop item not found.")
+    previous_name = item.name
+    item.name = payload.name
+    item.emoji = payload.emoji
+    item.description = payload.description
+    item.price = payload.price
+    item.stock = payload.stock
+    item.discord_role_id = payload.role_id
+    item.updated_by = context.session.discord_user_id
+    db.add(
+        AdminAuditLog(
+            guild_id=context.session.guild_id,
+            actor_discord_id=context.session.discord_user_id,
+            action="shop_item_updated",
+            target_type="shop_item",
+            target_id=str(item.id),
+            details={
+                "previous_name": previous_name,
+                "name": payload.name,
+                "price": str(payload.price),
+                "stock": payload.stock,
+                "discord_role_id": payload.role_id,
+            },
+        )
+    )
+    await db.commit()
+    return {"id": str(item.id)}
+
+
+@router.patch("/api/admin/shop/items/{item_id}/status")
+async def set_shop_item_status(
+    item_id: UUID,
+    payload: ShopItemStatusRequest,
+    request: Request,
+    context: MemberContext = Depends(get_member_context),
+    db: AsyncSession = Depends(get_session),
+    csrf_token: Optional[str] = Header(default=None, alias="X-CSRF-Token"),
+) -> dict[str, Any]:
+    await _require_shop_access(context)
+    _require_csrf(request, csrf_token)
+    item = await db.scalar(
+        select(ShopItem)
+        .where(
+            ShopItem.guild_id == context.session.guild_id,
+            ShopItem.id == item_id,
+        )
+        .with_for_update()
+    )
+    if item is None:
+        raise HTTPException(status_code=404, detail="Shop item not found.")
+    if item.is_active != payload.is_active:
+        item.is_active = payload.is_active
+        item.updated_by = context.session.discord_user_id
+        db.add(
+            AdminAuditLog(
+                guild_id=context.session.guild_id,
+                actor_discord_id=context.session.discord_user_id,
+                action="shop_item_activated" if payload.is_active else "shop_item_deactivated",
+                target_type="shop_item",
+                target_id=str(item.id),
+                details={"name": item.name},
+            )
+        )
+        await db.commit()
+    return {"id": str(item.id), "is_active": item.is_active}
+
+
+@router.post("/api/admin/balance-command-roles")
+async def grant_balance_command_role(
+    payload: BalanceCommandRoleRequest,
+    request: Request,
+    context: MemberContext = Depends(get_member_context),
+    db: AsyncSession = Depends(get_session),
+    csrf_token: Optional[str] = Header(default=None, alias="X-CSRF-Token"),
+) -> dict[str, Any]:
+    _require_balance_access_manager(context)
+    _require_csrf(request, csrf_token)
+    roles = await _discord_request(
+        request,
+        f"/guilds/{context.session.guild_id}/roles",
+    )
+    role = next(
+        (role for role in roles if int(role.get("id", 0)) == payload.role_id),
+        None,
+    )
+    if role is None or role.get("managed", False) or payload.role_id == context.session.guild_id:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="That assignable role does not exist in this server.",
+        )
+
+    await db.execute(
+        pg_insert(BalanceCommandRoleGrant)
+        .values(
+            guild_id=context.session.guild_id,
+            discord_role_id=payload.role_id,
+            granted_by=context.session.discord_user_id,
+            is_active=True,
+        )
+        .on_conflict_do_update(
+            constraint="uq_balance_command_role_grant",
+            set_={
+                "granted_by": context.session.discord_user_id,
+                "is_active": True,
+            },
+        )
+    )
+    db.add(
+        AdminAuditLog(
+            guild_id=context.session.guild_id,
+            actor_discord_id=context.session.discord_user_id,
+            action="balance_command_role_granted",
+            target_type="discord_role",
+            target_id=str(payload.role_id),
+            details={"role_name": role.get("name", "")},
+        )
+    )
+    await db.commit()
+    return {"role_id": str(payload.role_id), "role_name": role.get("name", "")}
+
+
+@router.delete("/api/admin/balance-command-roles/{role_id}")
+async def revoke_balance_command_role(
+    role_id: int,
+    request: Request,
+    context: MemberContext = Depends(get_member_context),
+    db: AsyncSession = Depends(get_session),
+    csrf_token: Optional[str] = Header(default=None, alias="X-CSRF-Token"),
+) -> dict[str, Any]:
+    _require_balance_access_manager(context)
+    _require_csrf(request, csrf_token)
+    grant = await db.scalar(
+        select(BalanceCommandRoleGrant)
+        .where(
+            BalanceCommandRoleGrant.guild_id == context.session.guild_id,
+            BalanceCommandRoleGrant.discord_role_id == role_id,
+            BalanceCommandRoleGrant.is_active.is_(True),
+        )
+        .with_for_update()
+    )
+    if grant is None:
+        raise HTTPException(status_code=404, detail="That role is not currently assigned.")
+    grant.is_active = False
+    db.add(
+        AdminAuditLog(
+            guild_id=context.session.guild_id,
+            actor_discord_id=context.session.discord_user_id,
+            action="balance_command_role_revoked",
+            target_type="discord_role",
+            target_id=str(role_id),
+        )
+    )
+    await db.commit()
+    return {"role_id": str(role_id), "revoked": True}
 
 
 @router.get("/api/admin/members")

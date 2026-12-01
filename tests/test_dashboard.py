@@ -1,5 +1,7 @@
+import asyncio
 import unittest
 from decimal import Decimal
+from types import SimpleNamespace
 
 from fastapi import HTTPException
 from pydantic import ValidationError
@@ -8,6 +10,8 @@ from dashboard import (
     BalanceSetRequest,
     _csrf_token,
     _has_discord_administrator_permission,
+    _require_balance_access_manager,
+    _require_shop_access,
     _session_cookie_options,
     _signed_state,
     _validate_bank_image,
@@ -51,6 +55,31 @@ class DashboardSecurityTests(unittest.TestCase):
                 [{"id": "10", "permissions": "0"}],
             )
         )
+
+    def test_only_designated_user_can_manage_balance_command_roles(self):
+        manager = SimpleNamespace(
+            session=SimpleNamespace(discord_user_id=777341204047331348)
+        )
+        _require_balance_access_manager(manager)
+        other_user = SimpleNamespace(session=SimpleNamespace(discord_user_id=123))
+        with self.assertRaises(HTTPException) as error:
+            _require_balance_access_manager(other_user)
+        self.assertEqual(error.exception.status_code, 403)
+
+    def test_shop_management_uses_balance_command_access(self):
+        manager = SimpleNamespace(
+            session=SimpleNamespace(guild_id=1, discord_user_id=777341204047331348),
+            member={"roles": []},
+        )
+        asyncio.run(_require_shop_access(manager))
+
+        unauthorized = SimpleNamespace(
+            session=SimpleNamespace(guild_id=1, discord_user_id=123),
+            member={"roles": []},
+        )
+        with self.assertRaises(HTTPException) as error:
+            asyncio.run(_require_shop_access(unauthorized))
+        self.assertEqual(error.exception.status_code, 403)
 
     def test_cross_site_sessions_require_secure_none_cookie(self):
         self.assertEqual(

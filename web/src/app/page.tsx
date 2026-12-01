@@ -7,6 +7,8 @@ const API_URL = (process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000").rep
 type Auth = {
   user: { id: string; username: string; global_name: string | null; avatar_url: string | null };
   is_admin: boolean;
+  can_manage_balance_command_roles: boolean;
+  can_manage_shop: boolean;
   csrf_token: string;
 };
 
@@ -63,6 +65,20 @@ type BankProfile = {
   balance: string;
 };
 type BankSummary = { id: string; name: string; owner_id: string; member_count: number };
+type BalanceCommandRole = { id: string; name: string; position: number; assigned: boolean };
+type ShopRole = { id: string; name: string; position: number };
+type ShopItem = {
+  id: string;
+  name: string;
+  emoji: string;
+  description: string;
+  price: string;
+  stock: number | null;
+  role_id: string | null;
+  role_name: string | null;
+  is_active: boolean;
+};
+type ShopManagementData = { items: ShopItem[]; roles: ShopRole[] };
 
 class ApiError extends Error {
   constructor(message: string, readonly status: number) {
@@ -124,6 +140,17 @@ export default function Home() {
   const [overview, setOverview] = useState<AdminOverview | null>(null);
   const [members, setMembers] = useState<AdminMember[]>([]);
   const [banks, setBanks] = useState<BankSummary[]>([]);
+  const [commandRoles, setCommandRoles] = useState<BalanceCommandRole[]>([]);
+  const [roleToAssign, setRoleToAssign] = useState("");
+  const [shopItems, setShopItems] = useState<ShopItem[]>([]);
+  const [shopRoles, setShopRoles] = useState<ShopRole[]>([]);
+  const [editingShopItem, setEditingShopItem] = useState<ShopItem | null>(null);
+  const [shopName, setShopName] = useState("");
+  const [shopEmoji, setShopEmoji] = useState("🎁");
+  const [shopDescription, setShopDescription] = useState("");
+  const [shopPrice, setShopPrice] = useState("");
+  const [shopStock, setShopStock] = useState("");
+  const [shopRoleId, setShopRoleId] = useState("");
   const [bankProfile, setBankProfile] = useState<BankProfile | null>(null);
   const [bankName, setBankName] = useState("");
   const [bankDescription, setBankDescription] = useState("");
@@ -143,6 +170,12 @@ export default function Home() {
   const [notice, setNotice] = useState("");
   const [loginMessage, setLoginMessage] = useState("");
 
+  const loadShopData = useCallback(async () => {
+    const data = await apiRequest<ShopManagementData>("/api/admin/shop");
+    setShopItems(data.items);
+    setShopRoles(data.roles);
+  }, []);
+
   const loadPage = useCallback(async (offset = 0) => {
     setBusy(true);
     setError("");
@@ -160,6 +193,22 @@ export default function Home() {
       setBankProfile(memberBank.bank);
       setBankName(memberBank.bank?.name || "");
       setBankDescription(memberBank.bank?.description || "");
+      if (signedIn.can_manage_balance_command_roles) {
+        const roleAccess = await apiRequest<{ roles: BalanceCommandRole[] }>(
+          "/api/admin/balance-command-roles",
+        );
+        setCommandRoles(roleAccess.roles);
+        setRoleToAssign(roleAccess.roles.find((role) => !role.assigned)?.id || "");
+      } else {
+        setCommandRoles([]);
+        setRoleToAssign("");
+      }
+      if (signedIn.can_manage_shop) {
+        await loadShopData();
+      } else {
+        setShopItems([]);
+        setShopRoles([]);
+      }
       if (signedIn.is_admin) {
         const [adminOverview, bankList] = await Promise.all([
           apiRequest<AdminOverview>("/api/admin/overview"),
@@ -180,7 +229,7 @@ export default function Home() {
     } finally {
       setBusy(false);
     }
-  }, []);
+  }, [loadShopData]);
 
   useEffect(() => {
     void loadPage();
@@ -335,6 +384,140 @@ export default function Home() {
     }
   }
 
+  async function assignCommandRole(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!auth || !roleToAssign) return;
+    setSaving(true);
+    setError("");
+    setNotice("");
+    try {
+      await apiRequest("/api/admin/balance-command-roles", {
+        method: "POST",
+        headers: { "X-CSRF-Token": auth.csrf_token },
+        body: JSON.stringify({ role_id: roleToAssign }),
+      });
+      const access = await apiRequest<{ roles: BalanceCommandRole[] }>(
+        "/api/admin/balance-command-roles",
+      );
+      setCommandRoles(access.roles);
+      setRoleToAssign(access.roles.find((role) => !role.assigned)?.id || "");
+      setNotice("Role access updated. Members with this role can now use /add and /subtract.");
+    } catch (requestError) {
+      setError(errorText(requestError));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function revokeCommandRole(role: BalanceCommandRole) {
+    if (!auth) return;
+    if (!window.confirm(`Remove /add and /subtract access from the ${role.name} role?`)) return;
+    setSaving(true);
+    setError("");
+    setNotice("");
+    try {
+      await apiRequest(`/api/admin/balance-command-roles/${role.id}`, {
+        method: "DELETE",
+        headers: { "X-CSRF-Token": auth.csrf_token },
+      });
+      const access = await apiRequest<{ roles: BalanceCommandRole[] }>(
+        "/api/admin/balance-command-roles",
+      );
+      setCommandRoles(access.roles);
+      setRoleToAssign(access.roles.find((item) => !item.assigned)?.id || "");
+      setNotice(`Removed /add and /subtract access from ${role.name}.`);
+    } catch (requestError) {
+      setError(errorText(requestError));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  function resetShopForm() {
+    setEditingShopItem(null);
+    setShopName("");
+    setShopEmoji("🎁");
+    setShopDescription("");
+    setShopPrice("");
+    setShopStock("");
+    setShopRoleId("");
+  }
+
+  function editShopItem(item: ShopItem) {
+    setEditingShopItem(item);
+    setShopName(item.name);
+    setShopEmoji(item.emoji);
+    setShopDescription(item.description);
+    setShopPrice(item.price);
+    setShopStock(item.stock === null ? "" : String(item.stock));
+    setShopRoleId(item.role_id || "");
+    setError("");
+    setNotice("");
+  }
+
+  async function saveShopItem(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!auth) return;
+    const stockValue = shopStock.trim() ? Number(shopStock) : null;
+    if (stockValue !== null && (!Number.isInteger(stockValue) || stockValue < 0 || stockValue > 2147483647)) {
+      setError("Stock must be a whole number from 0 to 2,147,483,647, or blank for unlimited.");
+      return;
+    }
+
+    setSaving(true);
+    setError("");
+    setNotice("");
+    try {
+      const payload = {
+        name: shopName.trim(),
+        emoji: shopEmoji.trim(),
+        description: shopDescription.trim(),
+        price: shopPrice,
+        stock: stockValue,
+        role_id: shopRoleId || null,
+      };
+      await apiRequest(
+        editingShopItem
+          ? `/api/admin/shop/items/${editingShopItem.id}`
+          : "/api/admin/shop/items",
+        {
+          method: editingShopItem ? "PUT" : "POST",
+          headers: { "X-CSRF-Token": auth.csrf_token },
+          body: JSON.stringify(payload),
+        },
+      );
+      await loadShopData();
+      setNotice(editingShopItem ? "Shop item updated." : "Shop item created.");
+      resetShopForm();
+    } catch (requestError) {
+      setError(errorText(requestError));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function setShopItemActive(item: ShopItem, isActive: boolean) {
+    if (!auth) return;
+    if (!isActive && !window.confirm(`Remove ${item.name} from the shop? Existing purchases will be kept.`)) return;
+    setSaving(true);
+    setError("");
+    setNotice("");
+    try {
+      await apiRequest(`/api/admin/shop/items/${item.id}/status`, {
+        method: "PATCH",
+        headers: { "X-CSRF-Token": auth.csrf_token },
+        body: JSON.stringify({ is_active: isActive }),
+      });
+      await loadShopData();
+      setNotice(isActive ? `${item.name} is active in the shop.` : `${item.name} was removed from the shop.`);
+      if (editingShopItem?.id === item.id && !isActive) resetShopForm();
+    } catch (requestError) {
+      setError(errorText(requestError));
+    } finally {
+      setSaving(false);
+    }
+  }
+
   async function signOut() {
     if (!auth) return;
     setError("");
@@ -349,6 +532,9 @@ export default function Home() {
       setOverview(null);
       setBankProfile(null);
       setBanks([]);
+      setShopItems([]);
+      setShopRoles([]);
+      resetShopForm();
     } catch (requestError) {
       setError(errorText(requestError));
     }
@@ -383,7 +569,10 @@ export default function Home() {
         <div className="nav-label">YOUR SPACE</div>
         <a className="nav-item active" href="#overview"><span className="nav-icon">◈</span> Overview</a>
         <a className="nav-item" href="#activity"><span className="nav-icon">↗</span> Transactions</a>
-        {auth.is_admin && <><div className="nav-label admin-label">MANAGEMENT</div><a className="nav-item" href="#admin"><span className="nav-icon">⌘</span> Admin console</a></>}
+        {(auth.is_admin || auth.can_manage_balance_command_roles || auth.can_manage_shop) && <div className="nav-label admin-label">MANAGEMENT</div>}
+        {auth.is_admin && <a className="nav-item" href="#admin"><span className="nav-icon">⌘</span> Admin console</a>}
+        {auth.can_manage_shop && <a className="nav-item" href="#shop"><span className="nav-icon">🛍</span> Shop management</a>}
+        {auth.can_manage_balance_command_roles && <a className="nav-item" href="#balance-access"><span className="nav-icon">⌘</span> Balance access</a>}
         <div className="sidebar-bottom">
           <div className="server-chip"><span className="status-dot" /> Connected to your server</div>
           <button className="nav-item logout-button" onClick={() => void signOut()}><span className="nav-icon">↪</span> Sign out</button>
@@ -451,8 +640,8 @@ export default function Home() {
           {bankProfile && <div className="bank-profile-preview">
             {bankProfile.banner_url && <img className="bank-banner-preview" src={imageUrl(bankProfile.banner_url)} alt={`${bankProfile.name} banner`} />}
             <div className="bank-profile-meta">
-              {bankProfile.logo_url && <img className="bank-logo-preview" src={imageUrl(bankProfile.logo_url)} alt={`${bankProfile.name} logo`} />}
               <div><strong>{bankProfile.name}</strong><p>{bankProfile.description || "No description yet."}</p><small>{bankProfile.is_owner ? "You own this bank" : `Owned by Discord member ${bankProfile.owner_id}`} · Shared vault {money(bankProfile.balance)}</small></div>
+              {bankProfile.logo_url && <img className="bank-logo-preview" src={imageUrl(bankProfile.logo_url)} alt={`${bankProfile.name} profile image`} />}
             </div>
           </div>}
           {!bankProfile || bankProfile.is_owner ? <>
@@ -461,7 +650,7 @@ export default function Home() {
               <label>Bank name<input value={bankName} onChange={(event) => setBankName(event.target.value)} minLength={2} maxLength={32} placeholder="A unique bank name" required /></label>
               <label>Description<textarea value={bankDescription} onChange={(event) => setBankDescription(event.target.value)} maxLength={500} placeholder="Optional description, up to 500 characters" /></label>
               <div className="form-grid">
-                <label>Banner image<input type="file" accept="image/png,image/jpeg,image/gif,image/webp" onChange={(event) => setBankBanner(event.target.files?.[0] || null)} />{bankProfile?.banner_url && <small>Choose a new file to replace the current banner.</small>}</label>
+                <label>Banner image<input type="file" accept="image/png,image/jpeg,image/gif,image/webp" onChange={(event) => setBankBanner(event.target.files?.[0] || null)} /><small>Center-cropped to a 21:9 ratio.{bankProfile?.banner_url ? " Choose a new file to replace the current banner." : ""}</small></label>
                 <label>Logo / profile image<input type="file" accept="image/png,image/jpeg,image/gif,image/webp" onChange={(event) => setBankLogo(event.target.files?.[0] || null)} />{bankProfile?.logo_url && <small>Choose a new file to replace the current logo.</small>}</label>
               </div>
               <div className="form-actions"><span>PNG, JPEG, GIF, or WebP · 8 MB max each</span><button className="button primary" type="submit" disabled={saving}>{saving ? "Saving..." : bankProfile ? "Save profile" : "Create bank"}</button></div>
@@ -537,6 +726,68 @@ export default function Home() {
               {selected.bank_name && <small className="current-bank">Current bank: {selected.bank_name}</small>}
               <div className="form-actions"><span>{selected.bank_id ? "Switch bank membership" : "Assign to a bank"}</span><button className="button primary" type="submit" disabled={saving || !selectedBankId}>{saving ? "Moving..." : "Move member"}</button></div>
             </form>}
+          </article>
+        </section>}
+        {auth.can_manage_shop && <section id="shop" className="admin-section">
+          <div className="section-title"><div><p className="eyebrow">SHOP MANAGEMENT</p><h2>Fihcoin shop</h2></div><span className="admin-badge">BALANCE ROLE ACCESS</span></div>
+          <article className="panel lookup-panel">
+            <div className="panel-heading"><div><p className="eyebrow">CATALOG · STOCK · REWARDS</p><h3>{editingShopItem ? "Edit shop item" : "Create shop item"}</h3></div><span className="panel-symbol">🛍</span></div>
+            <p className="muted">Only you and members with roles you assigned for `/add` and `/subtract` can manage this panel. Items are bought with wallet currency and added to the buyer’s inventory. A Discord role reward is optional; the bot must have Manage Roles permission and be higher than that role.</p>
+            <form className="balance-form shop-item-form" onSubmit={(event) => void saveShopItem(event)}>
+              <div className="form-grid">
+                <label>Item name<input value={shopName} onChange={(event) => setShopName(event.target.value)} maxLength={80} required /></label>
+                <label>Emoji<input value={shopEmoji} onChange={(event) => setShopEmoji(event.target.value)} maxLength={60} placeholder="🎁 or <:emoji_name:id>" required /></label>
+                <label>Price <span className="input-suffix">FC</span><input type="number" min="0.01" step="0.01" value={shopPrice} onChange={(event) => setShopPrice(event.target.value)} required /></label>
+                <label>Stock <span className="input-hint">Blank means unlimited</span><input type="number" min="0" max="2147483647" step="1" value={shopStock} onChange={(event) => setShopStock(event.target.value)} placeholder="Unlimited" /></label>
+              </div>
+              <label>Description<textarea value={shopDescription} onChange={(event) => setShopDescription(event.target.value)} maxLength={500} rows={3} /></label>
+              <label>Optional Discord role reward<select value={shopRoleId} onChange={(event) => setShopRoleId(event.target.value)}>
+                <option value="">No role reward</option>
+                {shopRoles.map((role) => <option key={role.id} value={role.id}>{role.name}</option>)}
+              </select></label>
+              {shopRoles.length === 0 && <p className="muted shop-role-hint">No assignable roles found. The bot needs Manage Roles permission, and its highest role must be above the role reward.</p>}
+              <div className="form-actions"><span>{editingShopItem ? "Update listing" : "Add listing"}</span><div className="shop-form-actions">
+                {editingShopItem && <button className="button secondary" type="button" onClick={resetShopForm}>Cancel</button>}
+                <button className="button primary" type="submit" disabled={saving}>{saving ? "Saving..." : editingShopItem ? "Save changes" : "Create item"}</button>
+              </div></div>
+            </form>
+            <div className="access-role-list shop-item-list">
+              <h4>Shop catalog</h4>
+              {shopItems.length === 0 ? <p className="muted">No items yet. Create an item above to start the shop.</p> : shopItems.map((item) => <div className="shop-item-row" key={item.id}>
+                <div className="shop-item-summary">
+                  <strong>{item.emoji} {item.name} {!item.is_active && <span className="shop-inactive">(inactive)</span>}</strong>
+                  <small>{money(item.price)} · {item.stock === null ? "Unlimited stock" : `${item.stock.toLocaleString()} in stock`} · {item.role_id ? `Role: ${item.role_name || item.role_id}` : "No Discord role reward"}</small>
+                  {item.description && <small>{item.description}</small>}
+                </div>
+                <div className="shop-item-actions">
+                  <button className="button secondary" type="button" onClick={() => editShopItem(item)} disabled={saving}>Edit</button>
+                  {item.is_active
+                    ? <button className="button danger" type="button" onClick={() => void setShopItemActive(item, false)} disabled={saving}>Remove</button>
+                    : <button className="button primary" type="button" onClick={() => void setShopItemActive(item, true)} disabled={saving}>Reactivate</button>}
+                </div>
+              </div>)}
+            </div>
+          </article>
+        </section>}
+        {auth.can_manage_balance_command_roles && <section id="balance-access" className="admin-section">
+          <div className="section-title"><div><p className="eyebrow">COMMAND PERMISSIONS</p><h2>Balance command access</h2></div><span className="admin-badge">OWNER CONTROL</span></div>
+          <article className="panel lookup-panel">
+            <div className="panel-heading"><div><p className="eyebrow">/ADD · /SUBTRACT</p><h3>Assign Discord roles</h3></div><span className="panel-symbol">⌘</span></div>
+            <p className="muted">Only your Discord account and members with an assigned role can change balances using these commands. Discord administrators do not receive access automatically. Only your account can change this list.</p>
+            <form className="search-form" onSubmit={(event) => void assignCommandRole(event)}>
+              <select aria-label="Role to authorize" value={roleToAssign} onChange={(event) => setRoleToAssign(event.target.value)} required>
+                <option value="">Choose a server role</option>
+                {commandRoles.filter((role) => !role.assigned).map((role) => <option key={role.id} value={role.id}>{role.name}</option>)}
+              </select>
+              <button className="button primary" type="submit" disabled={saving || !roleToAssign}>{saving ? "Saving..." : "Allow role"}</button>
+            </form>
+            <div className="access-role-list">
+              <h4>Roles with balance access</h4>
+              {!commandRoles.some((role) => role.assigned) ? <p className="muted">No roles assigned. Only your account can use `/add` and `/subtract`.</p> : commandRoles.filter((role) => role.assigned).map((role) => <div className="access-role-row" key={role.id}>
+                <span><strong>{role.name}</strong><small>{role.id}</small></span>
+                <button className="button danger" type="button" onClick={() => void revokeCommandRole(role)} disabled={saving}>{saving ? "Saving..." : "Remove access"}</button>
+              </div>)}
+            </div>
           </article>
         </section>}
         <footer className="page-footer"><span>FIHCOIN ECONOMY</span><span>Balances and history update from the live server economy.</span></footer>

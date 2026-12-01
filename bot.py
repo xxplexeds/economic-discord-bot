@@ -2,12 +2,17 @@ from __future__ import annotations
 
 import logging
 import os
+from decimal import Decimal, InvalidOperation
+from io import BytesIO
 from typing import Literal, Optional
+from uuid import UUID
 
 import discord
 from discord import app_commands
 from discord.ext import commands
 
+from bank_images import center_crop_bank_banner
+from balance_access import has_balance_command_access
 from banks import (
     BankDetails,
     BankError,
@@ -32,13 +37,21 @@ from banks import (
 )
 from database import close_database, initialize_database
 from economy import (
+    get_shop_inventory,
+    MAX_GIFT_AMOUNT_PER_12_HOURS,
+    list_active_shop_items,
+    claim_daily_reward,
+    give_currency,
+    purchase_shop_item,
+    set_shop_role_fulfillment_status,
     get_leaderboard_page,
     get_or_create_balances,
     get_player_profile,
     get_transaction_history_page,
+    apply_admin_balance_adjustment,
     has_admin_history_access,
 )
-from models import Bank
+from models import Bank, ShopItem
 
 logging.basicConfig(
     level=os.getenv("LOG_LEVEL", "INFO").upper(),
@@ -53,6 +66,7 @@ BANK_IMAGE_TYPES = {
     "image/webp": ".webp",
 }
 BANK_IMAGE_MAX_BYTES = 8 * 1024 * 1024
+MAX_ADMIN_ADJUSTMENT = Decimal("999999999999999999.99")
 
 
 class BankRequestView(discord.ui.View):
@@ -179,6 +193,326 @@ class EconomyProfileView(discord.ui.LayoutView):
                 discord.ui.Separator(),
                 discord.ui.TextDisplay(footer),
             )
+        )
+
+
+class ShopItemSelect(discord.ui.Select):
+    def __init__(self, shop_view: "ShopView") -> None:
+        self.shop_view = shop_view
+        start = shop_view.current_page * shop_view.page_size
+        page_items = shop_view.items[start : start + shop_view.page_size]
+        options = [
+            discord.SelectOption(
+                label=item.name[:100],
+                value=str(item.id),
+                description=(
+                    f"{item.price:,.2f} Fihcoins • "
+                    f"{'Unlimited stock' if item.stock is None else f'{item.stock} in stock'}"
+                )[:100],
+            )
+            for item in page_items
+        ]
+        super().__init__(
+            placeholder="Choose an item to see details",
+            min_values=1,
+            max_values=1,
+            options=options,
+            disabled=not options,
+        )
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        await self.shop_view.select_item(interaction, UUID(self.values[0]))
+
+
+class ShopPageButton(discord.ui.Button):
+    def __init__(self, shop_view: "ShopView", direction: int) -> None:
+        super().__init__(
+            label="Previous" if direction < 0 else "Next",
+            style=discord.ButtonStyle.secondary,
+            disabled=(
+                shop_view.current_page + direction < 0
+                or shop_view.current_page + direction >= shop_view.total_pages
+            ),
+        )
+        self.shop_view = shop_view
+        self.direction = direction
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        await self.shop_view.navigate(interaction, self.direction)
+
+
+class ShopPurchaseButton(discord.ui.Button):
+    def __init__(self, shop_view: "ShopView") -> None:
+        super().__init__(
+            label="Buy selected item",
+            style=discord.ButtonStyle.success,
+            disabled=shop_view.selected_item_id is None,
+        )
+        self.shop_view = shop_view
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        await self.shop_view.purchase_selected(interaction)
+
+
+class ShopView(discord.ui.View):
+    """Private, paginated item catalog with atomic purchases."""
+
+    page_size = 12
+
+    def __init__(
+        self,
+        *,
+        guild_id: int,
+        requester_id: int,
+        items: list[ShopItem],
+    ) -> None:
+        super().__init__(timeout=900)
+        self.guild_id = guild_id
+        self.requester_id = requester_id
+        self.items = items
+        self.current_page = 0
+        self.selected_item_id: UUID | None = None
+        self._render()
+
+    @property
+    def total_pages(self) -> int:
+        return max(1, (len(self.items) + self.page_size - 1) // self.page_size)
+
+    def _selected_item(self) -> ShopItem | None:
+        return next(
+            (item for item in self.items if item.id == self.selected_item_id),
+            None,
+        )
+
+    def embed(self) -> discord.Embed:
+        embed = discord.Embed(title="Fihcoin Shop", color=discord.Color.from_rgb(102, 213, 166))
+        if not self.items:
+            embed.description = "There are no items for sale right now."
+            return embed
+
+        start = self.current_page * self.page_size
+        page_items = self.items[start : start + self.page_size]
+        listing = []
+        for item in page_items:
+            stock = "Unlimited" if item.stock is None else f"{item.stock:,} available"
+            listing.append(
+                f"{item.emoji} **{discord.utils.escape_markdown(item.name)}** — "
+                f"{item.price:,.2f} {FIHCOIN} · {stock}"
+            )
+        embed.description = "\n".join(listing)
+        selected = self._selected_item()
+        if selected is not None:
+            stock = "Unlimited" if selected.stock is None else f"{selected.stock:,} available"
+            details = discord.utils.escape_markdown(selected.description) or "No description."
+            if len(details) > 800:
+                details = details[:797] + "..."
+            role_reward = (
+                "\n**Discord role reward:** Included"
+                if selected.discord_role_id is not None
+                else ""
+            )
+            embed.add_field(
+                name=f"{selected.emoji} {discord.utils.escape_markdown(selected.name)}",
+                value=(
+                    f"{details}\n\n**Price:** {selected.price:,.2f} {FIHCOIN}\n"
+                    f"**Stock:** {stock}{role_reward}"
+                ),
+                inline=False,
+            )
+        embed.set_footer(text=f"Page {self.current_page + 1} of {self.total_pages} • Select an item to buy")
+        return embed
+
+    def _render(self) -> None:
+        self.clear_items()
+        if self.items:
+            self.add_item(ShopItemSelect(self))
+        self.add_item(
+            ShopPageButton(self, -1),
+        )
+        self.add_item(ShopPurchaseButton(self))
+        self.add_item(
+            ShopPageButton(self, 1),
+        )
+
+    async def _check_requester(self, interaction: discord.Interaction) -> bool:
+        if interaction.user.id == self.requester_id:
+            return True
+        await interaction.response.send_message(
+            "This shop panel belongs to another member. Run `/shop` to open your own.",
+            ephemeral=True,
+        )
+        return False
+
+    async def select_item(
+        self,
+        interaction: discord.Interaction,
+        item_id: UUID,
+    ) -> None:
+        if not await self._check_requester(interaction):
+            return
+        if not any(item.id == item_id for item in self.items):
+            await interaction.response.send_message(
+                "That item is no longer listed. Reopen `/shop` to refresh.",
+                ephemeral=True,
+            )
+            return
+        self.selected_item_id = item_id
+        self._render()
+        await interaction.response.edit_message(
+            embed=self.embed(),
+            view=self,
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
+
+    async def navigate(
+        self,
+        interaction: discord.Interaction,
+        direction: int,
+    ) -> None:
+        if not await self._check_requester(interaction):
+            return
+        self.current_page = max(0, min(self.current_page + direction, self.total_pages - 1))
+        self.selected_item_id = None
+        self._render()
+        await interaction.response.edit_message(
+            embed=self.embed(),
+            view=self,
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
+
+    async def purchase_selected(self, interaction: discord.Interaction) -> None:
+        if not await self._check_requester(interaction):
+            return
+        item = self._selected_item()
+        if item is None:
+            await interaction.response.send_message(
+                "Choose an item before purchasing.",
+                ephemeral=True,
+            )
+            return
+        if interaction.guild is None or not isinstance(interaction.user, discord.Member):
+            await interaction.response.send_message(
+                "Shop purchases are only available to server members.",
+                ephemeral=True,
+            )
+            return
+
+        role = None
+        if item.discord_role_id is not None:
+            role = interaction.guild.get_role(item.discord_role_id)
+            bot_member = interaction.guild.me
+            if (
+                role is None
+                or role.managed
+                or bot_member is None
+                or not (
+                    bot_member.guild_permissions.manage_roles
+                    or bot_member.guild_permissions.administrator
+                )
+                or role.position >= bot_member.top_role.position
+            ):
+                await interaction.response.send_message(
+                    "This item has a role reward the bot can no longer assign. "
+                    "Please contact the shop manager.",
+                    ephemeral=True,
+                )
+                return
+
+        await interaction.response.defer()
+        try:
+            purchase = await purchase_shop_item(
+                self.guild_id,
+                interaction.user.id,
+                item.id,
+                expected_price=Decimal(item.price),
+                expected_role_id=item.discord_role_id,
+            )
+        except ValueError as error:
+            await interaction.followup.send(str(error), ephemeral=True)
+            return
+        except Exception:
+            logger.exception(
+                "Failed to purchase shop item %s for user %s in guild %s",
+                item.id,
+                interaction.user.id,
+                self.guild_id,
+            )
+            await interaction.followup.send(
+                "I couldn't complete that purchase. No balance change was applied.",
+                ephemeral=True,
+            )
+            return
+
+        role_result = ""
+        if role is not None:
+            try:
+                await interaction.user.add_roles(
+                    role,
+                    reason=f"Fihcoin shop purchase {purchase.inventory_item_id}",
+                )
+            except discord.HTTPException:
+                logger.exception(
+                    "Purchased item %s but failed to grant role %s to user %s",
+                    purchase.inventory_item_id,
+                    role.id,
+                    interaction.user.id,
+                )
+                try:
+                    await set_shop_role_fulfillment_status(
+                        self.guild_id,
+                        purchase.inventory_item_id,
+                        "failed",
+                    )
+                except Exception:
+                    logger.exception(
+                        "Could not record failed role fulfillment for purchase %s",
+                        purchase.inventory_item_id,
+                    )
+                role_result = (
+                    " The item is in your inventory, but its Discord role could not be "
+                    "granted. Please contact the shop manager."
+                )
+            else:
+                try:
+                    updated = await set_shop_role_fulfillment_status(
+                        self.guild_id,
+                        purchase.inventory_item_id,
+                        "applied",
+                    )
+                    if not updated:
+                        raise RuntimeError("The inventory role status was not updated.")
+                    role_result = " Its Discord role has been granted."
+                except Exception:
+                    logger.exception(
+                        "Granted role %s but could not record fulfillment for purchase %s",
+                        role.id,
+                        purchase.inventory_item_id,
+                    )
+                    role_result = (
+                        " Its Discord role was granted, but the fulfillment status could "
+                        "not be recorded."
+                    )
+
+        try:
+            self.items = await list_active_shop_items(self.guild_id)
+            self.current_page = min(self.current_page, self.total_pages - 1)
+            self.selected_item_id = None
+            self._render()
+            await interaction.edit_original_response(
+                embed=self.embed(),
+                view=self,
+                allowed_mentions=discord.AllowedMentions.none(),
+            )
+        except Exception:
+            logger.exception("Could not refresh the shop view after purchase.")
+
+        await interaction.followup.send(
+            f"Purchased {purchase.item_emoji} **{discord.utils.escape_markdown(purchase.item_name)}** "
+            f"for **{purchase.price_paid:,.2f} {FIHCOIN}**. "
+            f"Your wallet now has **{purchase.wallet_balance:,.2f} {FIHCOIN}**."
+            f"{role_result}",
+            ephemeral=True,
+            allowed_mentions=discord.AllowedMentions.none(),
         )
 
 
@@ -596,6 +930,59 @@ bank_group = app_commands.Group(
 )
 
 
+def _bank_layout_view(
+    heading: str,
+    details: str,
+    *,
+    banner_url: Optional[str] = None,
+    logo_url: Optional[str] = None,
+    footer: Optional[str] = None,
+) -> discord.ui.LayoutView:
+    contents: list[discord.ui.Item] = []
+    if banner_url:
+        contents.extend(
+            [
+                discord.ui.MediaGallery(
+                    discord.MediaGalleryItem(
+                        media=banner_url,
+                        description="Bank banner",
+                    )
+                ),
+                discord.ui.Separator(),
+            ]
+        )
+
+    profile_text = discord.ui.TextDisplay(f"{heading}\n{details}")
+    if logo_url:
+        contents.append(
+            discord.ui.Section(
+                profile_text,
+                accessory=discord.ui.Thumbnail(
+                    logo_url,
+                    description="Bank profile image",
+                ),
+            )
+        )
+    else:
+        contents.append(profile_text)
+    if footer:
+        contents.extend(
+            [
+                discord.ui.Separator(),
+                discord.ui.TextDisplay(footer),
+            ]
+        )
+
+    view = discord.ui.LayoutView(timeout=None)
+    view.add_item(
+        discord.ui.Container(
+            *contents,
+            accent_colour=0xD4AF37,
+        )
+    )
+    return view
+
+
 def bank_details_view(guild: discord.Guild, details: BankDetails) -> discord.ui.LayoutView:
     bank = details.bank
     capacity = bank_capacity(bank.upgrade_level)
@@ -603,61 +990,29 @@ def bank_details_view(guild: discord.Guild, details: BankDetails) -> discord.ui.
     member_text = ", ".join(member_mentions) or "No members"
     if details.member_count > len(member_mentions):
         member_text += f" … and {details.member_count - len(member_mentions)} more"
-    owner = f"<@{bank.owner_discord_id}>"
-    heading = discord.ui.TextDisplay(
-        f"## 🏰 {discord.utils.escape_markdown(bank.name)}\n"
-        f"-# {discord.utils.escape_markdown(guild.name)}"
-    )
-    logo_url = _bank_profile_image_url(bank, "logo")
-    banner_url = _bank_profile_image_url(bank, "banner")
-    if logo_url:
-        heading = discord.ui.Section(
-            heading,
-            accessory=discord.ui.Thumbnail(
-                logo_url,
-                description=f"{bank.name} logo",
-            ),
-        )
-    contents = [heading, discord.ui.Separator()]
-    if banner_url:
-        contents.extend(
-            [
-                discord.ui.MediaGallery(
-                    discord.MediaGalleryItem(
-                        media=banner_url,
-                        description=f"{bank.name} banner",
-                    )
-                ),
-                discord.ui.Separator(),
-            ]
-        )
     description = (
         f"**Description:** {discord.utils.escape_markdown(bank.description)}\n"
         if bank.description
         else ""
     )
-    contents.extend(
-        [
-            discord.ui.TextDisplay(
-                f"{description}"
-                f"**Owner:** {owner}\n"
-                f"**Members ({details.member_count:,}):** {member_text}\n"
-                f"**Vault:** {bank.balance:,.2f} {FIHCOIN} / "
-                f"{capacity:,.2f} {FIHCOIN}\n"
-                f"**Storage level:** {bank.upgrade_level}"
-            ),
-            discord.ui.Separator(),
-            discord.ui.TextDisplay("Banks are server-specific"),
-        ]
+    body = (
+        f"{description}"
+        f"**Owner:** <@{bank.owner_discord_id}>\n"
+        f"**Members ({details.member_count:,}):** {member_text}\n"
+        f"**Vault:** {bank.balance:,.2f} {FIHCOIN} / "
+        f"{capacity:,.2f} {FIHCOIN}\n"
+        f"**Storage level:** {bank.upgrade_level}"
     )
-    view = discord.ui.LayoutView(timeout=None)
-    view.add_item(
-        discord.ui.Container(
-            *contents,
-            accent_colour=0x7C3AED,
-        )
+    return _bank_layout_view(
+        (
+            f"## 🏰 {discord.utils.escape_markdown(bank.name)}\n"
+            f"-# {discord.utils.escape_markdown(guild.name)}"
+        ),
+        body,
+        banner_url=_bank_profile_image_url(bank, "banner"),
+        logo_url=_bank_profile_image_url(bank, "logo"),
+        footer="Banks are server-specific",
     )
-    return view
 
 
 def _bank_profile_image_url(
@@ -712,7 +1067,7 @@ def _bank_image_filename(attachment: discord.Attachment, slot: str) -> str:
     return f"bank-{slot}{extension}"
 
 
-def _bank_profile_embed(
+def _bank_profile_view(
     name: str,
     description: Optional[str],
     owner_discord_id: int,
@@ -720,22 +1075,33 @@ def _bank_profile_embed(
     banner_url: Optional[str] = None,
     logo_url: Optional[str] = None,
     empty_description: str = "A shared bank has been created.",
-) -> discord.Embed:
-    embed = discord.Embed(
-        title=f"🏦 {discord.utils.escape_markdown(name)}",
-        description=(
-            discord.utils.escape_markdown(description)
-            if description
-            else empty_description
+) -> discord.ui.LayoutView:
+    return _bank_layout_view(
+        f"## 🏦 {discord.utils.escape_markdown(name)}",
+        (
+            f"{discord.utils.escape_markdown(description) if description else empty_description}\n\n"
+            f"**Owner:** <@{owner_discord_id}>"
         ),
-        colour=discord.Colour.gold(),
+        banner_url=banner_url,
+        logo_url=logo_url,
     )
-    embed.add_field(name="Owner", value=f"<@{owner_discord_id}>")
-    if banner_url:
-        embed.set_image(url=banner_url)
-    if logo_url:
-        embed.set_thumbnail(url=logo_url)
-    return embed
+
+
+async def _bank_image_file(
+    attachment: discord.Attachment,
+    slot: Literal["banner", "logo"],
+) -> discord.File:
+    filename = _bank_image_filename(attachment, slot)
+    if slot == "logo":
+        return await attachment.to_file(filename=filename)
+    try:
+        data = await attachment.read()
+        data = center_crop_bank_banner(data, attachment.content_type or "")
+    except ValueError as error:
+        raise BankError(str(error)) from error
+    if len(data) > BANK_IMAGE_MAX_BYTES:
+        raise BankError("The cropped bank banner must be 8 MB or smaller.")
+    return discord.File(BytesIO(data), filename=filename)
 
 
 async def _delete_profile_message(message: discord.Message, context: str) -> bool:
@@ -794,7 +1160,7 @@ class BankCreateModal(discord.ui.Modal):
         self.add_item(
             discord.ui.Label(
                 text="Banner image",
-                description="Optional PNG, JPEG, GIF, or WebP; up to 8 MB",
+                description="Optional; center-cropped to 21:9 (PNG, JPEG, GIF, or WebP; up to 8 MB)",
                 component=self.banner_upload,
             )
         )
@@ -837,9 +1203,9 @@ class BankCreateModal(discord.ui.Modal):
             if logo is not None:
                 filenames["logo"] = _bank_image_filename(logo, "logo")
             if banner is not None:
-                files.append(await banner.to_file(filename=filenames["banner"]))
+                files.append(await _bank_image_file(banner, "banner"))
             if logo is not None:
-                files.append(await logo.to_file(filename=filenames["logo"]))
+                files.append(await _bank_image_file(logo, "logo"))
         except BankError as error:
             for file in files:
                 file.close()
@@ -865,7 +1231,7 @@ class BankCreateModal(discord.ui.Modal):
             return
 
         name = self.name_input.value
-        embed = _bank_profile_embed(
+        view = _bank_profile_view(
             name,
             description,
             self.owner_discord_id,
@@ -883,7 +1249,7 @@ class BankCreateModal(discord.ui.Modal):
 
         try:
             profile_message = await channel.send(
-                embed=embed,
+                view=view,
                 files=files,
                 allowed_mentions=discord.AllowedMentions.none(),
             )
@@ -1005,7 +1371,7 @@ class BankEditModal(discord.ui.Modal):
         self.add_item(
             discord.ui.Label(
                 text="Banner image",
-                description="Upload a replacement or leave empty to keep it",
+                description="Upload a replacement (center-cropped to 21:9) or leave empty to keep it",
                 component=self.banner_upload,
             )
         )
@@ -1047,9 +1413,9 @@ class BankEditModal(discord.ui.Modal):
             if logo is not None:
                 filenames["logo"] = _bank_image_filename(logo, "logo")
             if banner is not None:
-                files.append(await banner.to_file(filename=filenames["banner"]))
+                files.append(await _bank_image_file(banner, "banner"))
             if logo is not None:
-                files.append(await logo.to_file(filename=filenames["logo"]))
+                files.append(await _bank_image_file(logo, "logo"))
         except BankError as error:
             for file in files:
                 file.close()
@@ -1078,7 +1444,7 @@ class BankEditModal(discord.ui.Modal):
             if logo is not None
             else self.bank.logo_url
         )
-        embed = _bank_profile_embed(
+        view = _bank_profile_view(
             self.name_input.value,
             (self.description_input.value or "").strip() or None,
             self.owner_discord_id,
@@ -1088,7 +1454,7 @@ class BankEditModal(discord.ui.Modal):
         )
         try:
             profile_message = await channel.send(
-                embed=embed,
+                view=view,
                 files=files,
                 allowed_mentions=discord.AllowedMentions.none(),
             )
@@ -1641,6 +2007,362 @@ async def ping(interaction: discord.Interaction) -> None:
     await interaction.response.send_message(
         f"🐟 Fihcoin Bot is online! Latency: **{latency_ms} ms**",
         ephemeral=True,
+    )
+
+
+def _parse_admin_adjustment_amount(value: str) -> Decimal:
+    try:
+        amount = Decimal(value.strip())
+    except (AttributeError, InvalidOperation) as error:
+        raise ValueError("Enter a positive amount with up to two decimal places.") from error
+    if (
+        not amount.is_finite()
+        or amount <= 0
+        or amount > MAX_ADMIN_ADJUSTMENT
+    ):
+        raise ValueError("Enter a positive amount with up to two decimal places.")
+    try:
+        has_extra_precision = amount.quantize(Decimal("0.01")) != amount
+    except InvalidOperation as error:
+        raise ValueError("Enter a positive amount with up to two decimal places.") from error
+    if has_extra_precision:
+        raise ValueError("Enter a positive amount with up to two decimal places.")
+    return amount
+
+
+def _parse_gift_amount(value: str) -> Decimal:
+    amount = _parse_admin_adjustment_amount(value)
+    if amount > MAX_GIFT_AMOUNT_PER_12_HOURS:
+        raise ValueError("A single gift can't exceed 10,000 currency.")
+    return amount
+
+
+async def _run_admin_balance_command(
+    interaction: discord.Interaction,
+    member: discord.Member,
+    amount_text: str,
+    account_type: str,
+    reason: str,
+    action: Literal["add", "subtract"],
+) -> None:
+    if interaction.guild is None:
+        await interaction.response.send_message(
+            "This command is only available in a server.",
+            ephemeral=True,
+        )
+        return
+
+    await interaction.response.defer(ephemeral=True, thinking=True)
+    requester = interaction.user
+    role_ids = (
+        [role.id for role in requester.roles]
+        if isinstance(requester, discord.Member)
+        else []
+    )
+    try:
+        if not await has_balance_command_access(
+            interaction.guild.id,
+            requester.id,
+            role_ids,
+        ):
+            await interaction.followup.send(
+                "You are not authorized to use this balance command.",
+                ephemeral=True,
+            )
+            return
+        amount = _parse_admin_adjustment_amount(amount_text)
+        reason = reason.strip()
+        if not reason:
+            await interaction.followup.send(
+                "A reason is required for the audit log.",
+                ephemeral=True,
+            )
+            return
+        previous, updated = await apply_admin_balance_adjustment(
+            interaction.guild.id,
+            requester.id,
+            member.id,
+            account_type,
+            amount,
+            action,
+            reason,
+        )
+    except ValueError as error:
+        await interaction.followup.send(str(error), ephemeral=True)
+        return
+    except Exception:
+        logger.exception(
+            "Failed to %s balance for user %s in guild %s",
+            action,
+            member.id,
+            interaction.guild.id,
+        )
+        await interaction.followup.send(
+            "I couldn't update that balance. No change was applied.",
+            ephemeral=True,
+        )
+        return
+
+    verb = "Added" if action == "add" else "Subtracted"
+    await interaction.followup.send(
+        f"{verb} **{amount:,.2f} {FIHCOIN}** "
+        f"{'to' if action == 'add' else 'from'} {member.mention}'s {account_type}. "
+        f"Balance: {previous:,.2f} → {updated:,.2f}.",
+        ephemeral=True,
+        allowed_mentions=discord.AllowedMentions.none(),
+    )
+
+
+@bot.tree.command(name="add", description="Add currency to a member's balance (authorized access only).")
+@app_commands.guild_only()
+@app_commands.describe(
+    member="The server member whose balance to increase.",
+    amount="A positive amount with up to two decimal places.",
+    account_type="Choose wallet or personal bank.",
+    reason="Required explanation saved in the audit log.",
+)
+@app_commands.choices(
+    account_type=[
+        app_commands.Choice(name="Wallet", value="wallet"),
+        app_commands.Choice(name="Personal bank", value="bank"),
+    ]
+)
+async def add_balance(
+    interaction: discord.Interaction,
+    member: discord.Member,
+    amount: str,
+    account_type: app_commands.Choice[str],
+    reason: str,
+) -> None:
+    await _run_admin_balance_command(
+        interaction,
+        member,
+        amount,
+        account_type.value,
+        reason,
+        "add",
+    )
+
+
+@bot.tree.command(name="subtract", description="Subtract currency from a member's balance (authorized access only).")
+@app_commands.guild_only()
+@app_commands.describe(
+    member="The server member whose balance to decrease.",
+    amount="A positive amount with up to two decimal places.",
+    account_type="Choose wallet or personal bank.",
+    reason="Required explanation saved in the audit log.",
+)
+@app_commands.choices(
+    account_type=[
+        app_commands.Choice(name="Wallet", value="wallet"),
+        app_commands.Choice(name="Personal bank", value="bank"),
+    ]
+)
+async def subtract_balance(
+    interaction: discord.Interaction,
+    member: discord.Member,
+    amount: str,
+    account_type: app_commands.Choice[str],
+    reason: str,
+) -> None:
+    await _run_admin_balance_command(
+        interaction,
+        member,
+        amount,
+        account_type.value,
+        reason,
+        "subtract",
+    )
+
+
+@bot.tree.command(
+    name="daily",
+    description="Claim a random daily reward of 300–1,000 Fihcoins.",
+)
+@app_commands.guild_only()
+async def daily_reward_command(interaction: discord.Interaction) -> None:
+    if interaction.guild is None:
+        await interaction.response.send_message(
+            "The Fihcoin economy is only available in the configured server.",
+            ephemeral=True,
+        )
+        return
+
+    await interaction.response.defer(thinking=True)
+    try:
+        amount, wallet_balance, next_reset = await claim_daily_reward(
+            interaction.guild.id,
+            interaction.user.id,
+        )
+    except ValueError as error:
+        await interaction.followup.send(str(error))
+        return
+    except Exception:
+        logger.exception(
+            "Failed to grant a daily reward to user %s in guild %s",
+            interaction.user.id,
+            interaction.guild.id,
+        )
+        await interaction.followup.send(
+            "I couldn't grant your daily reward right now. Please try again shortly."
+        )
+        return
+
+    await interaction.followup.send(
+        f"🎁 You claimed **{amount:,.0f} {FIHCOIN}**! "
+        f"Your wallet now has **{wallet_balance:,.2f} {FIHCOIN}**. "
+        f"Your next reward is available <t:{int(next_reset.timestamp())}:R> "
+        "(00:00 UTC).",
+        allowed_mentions=discord.AllowedMentions.none(),
+    )
+
+
+@bot.tree.command(
+    name="give",
+    description="Give wallet currency to another member (10,000 max per 12 hours).",
+)
+@app_commands.guild_only()
+@app_commands.describe(
+    member="The server member to give currency to.",
+    amount="A positive amount from your wallet, up to 10,000 per 12 hours.",
+)
+async def give(
+    interaction: discord.Interaction,
+    member: discord.Member,
+    amount: str,
+) -> None:
+    if interaction.guild is None:
+        await interaction.response.send_message(
+            "The Fihcoin economy is only available in the configured server.",
+            ephemeral=True,
+        )
+        return
+
+    await interaction.response.defer(thinking=True)
+    try:
+        gift_amount = _parse_gift_amount(amount)
+        sender_balance, recipient_balance = await give_currency(
+            interaction.guild.id,
+            interaction.user.id,
+            member.id,
+            gift_amount,
+        )
+    except ValueError as error:
+        await interaction.followup.send(str(error))
+        return
+    except Exception:
+        logger.exception(
+            "Failed to transfer currency from user %s to user %s in guild %s",
+            interaction.user.id,
+            member.id,
+            interaction.guild.id,
+        )
+        await interaction.followup.send(
+            "I couldn't complete that gift. No balance change was applied."
+        )
+        return
+
+    await interaction.followup.send(
+        f"{interaction.user.mention} gave **{gift_amount:,.2f} {FIHCOIN}** "
+        f"to {member.mention}. Their wallet now has **{recipient_balance:,.2f} {FIHCOIN}** "
+        f"and yours has **{sender_balance:,.2f} {FIHCOIN}**.",
+        allowed_mentions=discord.AllowedMentions.none(),
+    )
+
+
+@bot.tree.command(
+    name="shop",
+    description="Browse and buy items from the Fihcoin shop.",
+)
+@app_commands.guild_only()
+async def shop(interaction: discord.Interaction) -> None:
+    if interaction.guild is None:
+        await interaction.response.send_message(
+            "The Fihcoin shop is only available in a server.",
+            ephemeral=True,
+        )
+        return
+    await interaction.response.defer(ephemeral=True, thinking=True)
+    try:
+        items = await list_active_shop_items(interaction.guild.id)
+    except Exception:
+        logger.exception("Failed to load the shop for guild %s", interaction.guild.id)
+        await interaction.followup.send(
+            "I couldn't load the shop right now. Please try again shortly.",
+            ephemeral=True,
+        )
+        return
+
+    view = ShopView(
+        guild_id=interaction.guild.id,
+        requester_id=interaction.user.id,
+        items=items,
+    )
+    await interaction.followup.send(
+        embed=view.embed(),
+        view=view,
+        ephemeral=True,
+        allowed_mentions=discord.AllowedMentions.none(),
+    )
+
+
+@bot.tree.command(
+    name="inventory",
+    description="View items you have purchased from the Fihcoin shop.",
+)
+@app_commands.guild_only()
+async def inventory(interaction: discord.Interaction) -> None:
+    if interaction.guild is None:
+        await interaction.response.send_message(
+            "Your Fihcoin inventory is only available in a server.",
+            ephemeral=True,
+        )
+        return
+    await interaction.response.defer(ephemeral=True, thinking=True)
+    try:
+        items = await get_shop_inventory(
+            interaction.guild.id,
+            interaction.user.id,
+            limit=10,
+        )
+    except Exception:
+        logger.exception(
+            "Failed to load shop inventory for user %s in guild %s",
+            interaction.user.id,
+            interaction.guild.id,
+        )
+        await interaction.followup.send(
+            "I couldn't load your inventory right now. Please try again shortly.",
+            ephemeral=True,
+        )
+        return
+
+    embed = discord.Embed(title="Your Fihcoin Inventory", color=discord.Color.from_rgb(102, 213, 166))
+    if not items:
+        embed.description = "You haven't purchased any shop items yet. Use `/shop` to browse."
+    else:
+        lines = []
+        for item in items:
+            if item.role_fulfillment_status == "applied":
+                fulfillment = "Role granted"
+            elif item.role_fulfillment_status == "pending":
+                fulfillment = "Role grant pending"
+            elif item.role_fulfillment_status == "failed":
+                fulfillment = "Role grant failed — contact the shop manager"
+            else:
+                fulfillment = "No Discord role attached"
+            timestamp = int(item.created_at.timestamp()) if item.created_at else 0
+            lines.append(
+                f"{item.item_emoji} **{discord.utils.escape_markdown(item.item_name)}** — "
+                f"{item.price_paid:,.2f} {FIHCOIN}\n"
+                f"{fulfillment} · Purchased <t:{timestamp}:R>"
+            )
+        embed.description = "\n\n".join(lines)
+        embed.set_footer(text="Showing your 10 most recent purchases")
+    await interaction.followup.send(
+        embed=embed,
+        ephemeral=True,
+        allowed_mentions=discord.AllowedMentions.none(),
     )
 
 

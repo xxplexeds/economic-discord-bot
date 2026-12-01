@@ -18,7 +18,7 @@ Official currency emoji: `<:fihcoin:1575710572907987064>`
 
 ## Initial services
 
-- `bot.py` — Discord bot entry point with a `/ping` command
+- `bot.py` — Discord bot entry point with economy, bank, and admin commands
 - `api.py` — FastAPI service with database-aware `/health` endpoint
 - `database.py` — async SQLAlchemy engine, sessions, and PostgreSQL checks
 - `models.py` — initial player, account, and transaction tables
@@ -66,3 +66,16 @@ balances and transaction history, bank profile management, an admin overview
 and member lookup, audited exact-balance setting, and member bank reassignment.
 See [docs/DASHBOARD.md](docs/DASHBOARD.md) for OAuth configuration and local
 development. Deployment is not configured by this repository.
+
+The `/add` and `/subtract` commands adjust a member's wallet or personal bank
+with a required reason. Only Discord user `777341204047331348` and roles
+explicitly assigned by that user in the dashboard can use them.
+
+Members can claim a random 300–1,000 Fihcoin wallet reward once per UTC day
+with `/daily`. The `/give` command transfers wallet currency to another member;
+each sender can give up to 10,000 Fihcoins in any rolling 12-hour period.
+
+Members can browse and buy with `/shop`, then review purchases with `/inventory`.
+The dashboard shop panel lets the designated balance-command manager and
+assigned roles create listings with emojis, descriptions, prices, optional
+stock limits, and optional Discord role rewards.
