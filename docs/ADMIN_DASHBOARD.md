@@ -11,6 +11,18 @@ A member may access management commands and website management APIs if any of th
 
 User and role grants are scoped to the configured Release 1 guild. The same policy protects Discord management commands and website APIs. The backend must verify the user's identity, current guild membership, and current roles; hiding UI controls is not authorization. Regular economy commands remain available to eligible members.
 
+Balance adjustment commands `/add` and `/subtract` use a separate, stricter
+allowlist: Discord user `777341204047331348` is always allowed, and only that
+user can assign or revoke per-guild Discord roles through the dashboard. Regular
+Discord Administrator permission and general dashboard-management grants do not
+grant access to these two commands. Each adjustment is recorded in economy
+history and the admin audit log.
+
+The shop management panel uses that same manager-and-assigned-role allowlist.
+Authorized members can create, edit, activate, and deactivate shop listings;
+each listing has an emoji, description, wallet price, finite or unlimited stock,
+and an optional Discord role reward.
+
 ## Economy-level blocked users
 
 Blocking is separate from Discord moderation. It does not kick, ban, timeout, or remove roles from a Discord member.

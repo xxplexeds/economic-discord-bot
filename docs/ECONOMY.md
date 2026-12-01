@@ -1,6 +1,6 @@
 # Economy Rules
 
-This document records the current economy direction. Values, command names, and edge-case policies remain configurable decisions until explicitly approved.
+This document records the current economy direction. Values and policies not explicitly approved remain configurable decisions.
 
 ## Currency model
 
@@ -20,6 +20,22 @@ A member receives zero-balance wallet and bank accounts automatically the first 
 Deposits move currency from wallet to bank. Withdrawals move currency from bank to wallet. These are internal virtual-currency movements and do not represent real-world money.
 
 Bank limits and the exact deposit/withdrawal rules still need to be decided.
+
+## Daily rewards and player gifts
+
+- `/daily` grants a random whole-currency wallet reward from 300 to 1,000 Fihcoins, inclusive.
+- A member may claim once per UTC calendar day; the claim window resets at 00:00 UTC.
+- `/give member amount` transfers currency from the sender's wallet to another current server member.
+- A sender may give at most 10,000 Fihcoins total in any rolling 12-hour period. Gifts are limited by the sender's remaining allowance in that window.
+- Successful rewards and gifts are recorded in transaction history and applied atomically with wallet changes.
+
+## Shop
+
+- `/shop` opens a private, interactive catalog where members can browse and buy with wallet currency; `/inventory` shows the member's recent purchases.
+- Dashboard shop management is limited to the designated balance-command manager and members with roles that manager assigned for `/add` and `/subtract`.
+- Shop listings have a name, emoji, description, Fihcoin price, finite or unlimited stock, and an optional Discord role reward.
+- Every purchase stores an inventory record and transaction history entry while deducting wallet currency and finite stock atomically.
+- If an item has an optional Discord role reward, the bot grants it after the purchase commits and records whether the role grant succeeded. The bot must have Manage Roles permission and a role hierarchy high enough to grant the role.
 
 ## Taxes
 

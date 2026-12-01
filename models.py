@@ -1,12 +1,12 @@
 from __future__ import annotations
 
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 from typing import Optional
 
 from sqlalchemy import (
-    BigInteger, Boolean, CheckConstraint, DateTime, ForeignKey, Index, Integer,
+    BigInteger, Boolean, CheckConstraint, Date, DateTime, ForeignKey, Index, Integer,
     JSON, LargeBinary, Numeric, String, Text, UniqueConstraint, func,
 )
 from sqlalchemy.dialects.postgresql import UUID
@@ -191,6 +191,81 @@ class EconomyTransaction(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 
 
+class DailyRewardClaim(Base):
+    __tablename__ = "daily_reward_claims"
+    __table_args__ = (
+        UniqueConstraint(
+            "guild_id",
+            "discord_user_id",
+            "claimed_on_utc",
+            name="uq_daily_reward_guild_user_date",
+        ),
+        CheckConstraint(
+            "amount BETWEEN 300 AND 1000",
+            name="ck_daily_reward_claim_amount_range",
+        ),
+    )
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    guild_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    discord_user_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    claimed_on_utc: Mapped[date] = mapped_column(Date, nullable=False)
+    amount: Mapped[Decimal] = mapped_column(Numeric(20, 2), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+
+class ShopItem(Base):
+    __tablename__ = "shop_items"
+    __table_args__ = (
+        CheckConstraint("price > 0", name="ck_shop_item_positive_price"),
+        CheckConstraint("stock IS NULL OR stock >= 0", name="ck_shop_item_nonnegative_stock"),
+        Index("ix_shop_items_guild_active", "guild_id", "is_active"),
+    )
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    guild_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    name: Mapped[str] = mapped_column(String(80), nullable=False)
+    emoji: Mapped[str] = mapped_column(String(60), nullable=False)
+    description: Mapped[str] = mapped_column(String(500), nullable=False, default="", server_default="")
+    price: Mapped[Decimal] = mapped_column(Numeric(20, 2), nullable=False)
+    stock: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    discord_role_id: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default="true")
+    created_by: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    updated_by: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
+
+
+class ShopInventoryItem(Base):
+    __tablename__ = "shop_inventory_items"
+    __table_args__ = (
+        CheckConstraint("price_paid > 0", name="ck_shop_inventory_positive_price"),
+        CheckConstraint(
+            "role_fulfillment_status IN ('not_required', 'pending', 'applied', 'failed')",
+            name="ck_shop_inventory_role_fulfillment_status",
+        ),
+        Index("ix_shop_inventory_guild_owner_created", "guild_id", "owner_discord_id", "created_at"),
+    )
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    guild_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    owner_discord_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    shop_item_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("shop_items.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    item_name: Mapped[str] = mapped_column(String(80), nullable=False)
+    item_emoji: Mapped[str] = mapped_column(String(60), nullable=False)
+    price_paid: Mapped[Decimal] = mapped_column(Numeric(20, 2), nullable=False)
+    discord_role_id: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)
+    role_fulfillment_status: Mapped[str] = mapped_column(
+        String(20),
+        nullable=False,
+        default="not_required",
+        server_default="not_required",
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+
 class AdminUserGrant(Base):
     """Explicit management access granted to a Discord User ID."""
     __tablename__ = "admin_user_grants"
@@ -207,6 +282,20 @@ class AdminRoleGrant(Base):
     """Explicit management access granted to members with a Discord Role ID."""
     __tablename__ = "admin_role_grants"
     __table_args__ = (UniqueConstraint("guild_id", "discord_role_id", name="uq_admin_role_grant"),)
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    guild_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    discord_role_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    granted_by: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default="true")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+
+class BalanceCommandRoleGrant(Base):
+    """Roles explicitly allowed to run administrative balance commands."""
+    __tablename__ = "balance_command_role_grants"
+    __table_args__ = (
+        UniqueConstraint("guild_id", "discord_role_id", name="uq_balance_command_role_grant"),
+    )
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     guild_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
     discord_role_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
