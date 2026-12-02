@@ -8,7 +8,9 @@ from pydantic import ValidationError
 
 from dashboard import (
     BalanceSetRequest,
+    _command_access_role_options,
     _csrf_token,
+    _find_command_access_role,
     _has_discord_administrator_permission,
     _require_balance_access_manager,
     _require_shop_access,
@@ -65,6 +67,20 @@ class DashboardSecurityTests(unittest.TestCase):
         with self.assertRaises(HTTPException) as error:
             _require_balance_access_manager(other_user)
         self.assertEqual(error.exception.status_code, 403)
+
+    def test_command_access_lists_include_managed_roles_but_exclude_everyone(self):
+        roles = [
+            {"id": "1", "name": "@everyone", "managed": False},
+            {"id": "2", "name": "Member", "managed": False, "position": 1},
+            {"id": "3", "name": "Integration", "managed": True, "position": 2},
+        ]
+
+        options = _command_access_role_options(1, roles, {3})
+
+        self.assertEqual([role["id"] for role in options], ["2", "3"])
+        self.assertTrue(options[1]["assigned"])
+        self.assertEqual(_find_command_access_role(roles, 1, 3), roles[2])
+        self.assertIsNone(_find_command_access_role(roles, 1, 1))
 
     def test_shop_management_uses_balance_command_access(self):
         manager = SimpleNamespace(

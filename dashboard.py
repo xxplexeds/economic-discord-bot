@@ -1023,6 +1023,36 @@ async def list_guild_banks(
     return {"items": items}
 
 
+def _command_access_role_options(
+    guild_id: int,
+    roles: list[dict[str, Any]],
+    granted_role_ids: set[int],
+) -> list[dict[str, Any]]:
+    return [
+        {
+            "id": str(role["id"]),
+            "name": role.get("name", "Unknown role"),
+            "position": int(role.get("position", 0)),
+            "assigned": int(role["id"]) in granted_role_ids,
+        }
+        for role in roles
+        if int(role["id"]) != guild_id
+    ]
+
+
+def _find_command_access_role(
+    roles: list[dict[str, Any]],
+    guild_id: int,
+    role_id: int,
+) -> Optional[dict[str, Any]]:
+    if role_id == guild_id:
+        return None
+    return next(
+        (role for role in roles if int(role.get("id", 0)) == role_id),
+        None,
+    )
+
+
 @router.get("/api/admin/balance-command-roles")
 async def list_balance_command_roles(
     request: Request,
@@ -1043,17 +1073,11 @@ async def list_balance_command_roles(
     granted_role_ids = set(grants.all())
     return {
         "manager_id": str(BALANCE_COMMAND_MANAGER_DISCORD_ID),
-        "roles": [
-            {
-                "id": str(role["id"]),
-                "name": role.get("name", "Unknown role"),
-                "position": int(role.get("position", 0)),
-                "assigned": int(role["id"]) in granted_role_ids,
-            }
-            for role in roles
-            if str(role.get("id")) != str(context.session.guild_id)
-            and not role.get("managed", False)
-        ],
+        "roles": _command_access_role_options(
+            context.session.guild_id,
+            roles,
+            granted_role_ids,
+        ),
     }
 
 
@@ -1080,17 +1104,7 @@ async def get_economy_test_access(
     granted_role_ids = set(grants.all())
     return {
         "enabled": settings.enabled if settings is not None else True,
-        "roles": [
-            {
-                "id": str(role["id"]),
-                "name": role.get("name", "Unknown role"),
-                "position": int(role.get("position", 0)),
-                "assigned": int(role["id"]) in granted_role_ids,
-            }
-            for role in roles
-            if str(role.get("id")) != str(guild_id)
-            and not role.get("managed", False)
-        ],
+        "roles": _command_access_role_options(guild_id, roles, granted_role_ids),
     }
 
 
@@ -1329,11 +1343,12 @@ async def grant_balance_command_role(
         request,
         f"/guilds/{context.session.guild_id}/roles",
     )
-    role = next(
-        (role for role in roles if int(role.get("id", 0)) == payload.role_id),
-        None,
+    role = _find_command_access_role(
+        roles,
+        context.session.guild_id,
+        payload.role_id,
     )
-    if role is None or role.get("managed", False) or payload.role_id == context.session.guild_id:
+    if role is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="That assignable role does not exist in this server.",
@@ -1457,11 +1472,12 @@ async def grant_economy_test_role(
         request,
         f"/guilds/{context.session.guild_id}/roles",
     )
-    role = next(
-        (role for role in roles if int(role.get("id", 0)) == payload.role_id),
-        None,
+    role = _find_command_access_role(
+        roles,
+        context.session.guild_id,
+        payload.role_id,
     )
-    if role is None or role.get("managed", False) or payload.role_id == context.session.guild_id:
+    if role is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="That assignable role does not exist in this server.",
