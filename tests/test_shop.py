@@ -1,7 +1,10 @@
+import asyncio
 import unittest
+from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 from decimal import Decimal
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import AsyncMock, Mock, patch
 from uuid import uuid4
 
 import discord
@@ -11,13 +14,19 @@ from pydantic import ValidationError
 from api import app
 from bot import (
     ChallengeCardView,
+    ChallengeRewardView,
     ShopItemDetailsView,
     ShopView,
     _economy_log_content,
     _shop_item_image_url,
     bot,
+    edit_challenge_command,
     inventory,
     shop,
+)
+from challenges import (
+    _validate_challenge_reward_amount,
+    award_challenge_rewards,
 )
 from dashboard import (
     ChallengeChannelRequest,
@@ -30,6 +39,7 @@ from dashboard import (
     _validate_shop_role,
 )
 from models import (
+    AdminAuditLog,
     Challenge,
     ChallengeChannelConfig,
     EconomyTransaction,
@@ -139,6 +149,130 @@ class ShopFeatureTests(unittest.TestCase):
             gallery.items[0].media.url,
             f"https://api.example.com/api/challenges/{challenge.id}/banner",
         )
+
+    def test_challenge_rewards_use_multi_selectors_and_optional_prices(self):
+        view = ChallengeRewardView(
+            owner_id=777341204047331348,
+            guild_id=1,
+            challenge_id=uuid4(),
+            winner_price=Decimal("125.50"),
+            participants_price=None,
+        )
+        self.assertEqual(len([item for item in view.children if isinstance(item, discord.ui.UserSelect)]), 2)
+        self.assertFalse(view.winner_select.disabled)
+        self.assertTrue(view.participant_select.disabled)
+        self.assertEqual(view.winner_select.max_values, 25)
+        self.assertEqual(edit_challenge_command.name, "edit-challenge")
+        options = {
+            option["name"]: option["required"]
+            for option in edit_challenge_command.to_dict(bot.tree)["options"]
+        }
+        self.assertEqual(
+            options,
+            {
+                "challenge": True,
+                "winner-price": False,
+                "participants-price": False,
+            },
+        )
+
+    def test_challenge_reward_amount_requires_positive_cent_precision(self):
+        self.assertEqual(
+            _validate_challenge_reward_amount(Decimal("25.50")),
+            Decimal("25.50"),
+        )
+        for amount in (Decimal("0"), Decimal("-1"), Decimal("1.001"), Decimal("NaN")):
+            with self.subTest(amount=amount), self.assertRaises(ValueError):
+                _validate_challenge_reward_amount(amount)
+
+    def test_challenge_rewards_credit_wallets_and_complete_once(self):
+        challenge = SimpleNamespace(
+            id=uuid4(),
+            guild_id=1,
+            title="Hidden Cache",
+            published_at=datetime.now(timezone.utc),
+            completed_at=None,
+        )
+        player = SimpleNamespace(id=uuid4())
+        account = SimpleNamespace(balance=Decimal("10.00"))
+
+        @asynccontextmanager
+        async def fake_transaction():
+            yield
+
+        session = SimpleNamespace(
+            begin=Mock(side_effect=fake_transaction),
+            scalar=AsyncMock(side_effect=[challenge, player, account, player, account]),
+            execute=AsyncMock(),
+            add=Mock(),
+        )
+
+        @asynccontextmanager
+        async def fake_session_scope():
+            yield session
+
+        with patch("challenges.session_scope", fake_session_scope):
+            result = asyncio.run(
+                award_challenge_rewards(
+                    guild_id=1,
+                    challenge_id=challenge.id,
+                    actor_discord_id=777341204047331348,
+                    winners=[123],
+                    participants=[123],
+                    winner_price=Decimal("5.00"),
+                    participants_price=Decimal("2.50"),
+                )
+            )
+
+        self.assertEqual(result, ("Hidden Cache", 1, 1))
+        self.assertEqual(account.balance, Decimal("17.50"))
+        self.assertIsNotNone(challenge.completed_at)
+        added = [call.args[0] for call in session.add.call_args_list]
+        self.assertEqual(
+            sum(isinstance(entry, EconomyTransaction) for entry in added),
+            2,
+        )
+        self.assertTrue(any(isinstance(entry, AdminAuditLog) for entry in added))
+
+    def test_challenge_rewards_reject_completed_challenges(self):
+        challenge = SimpleNamespace(
+            id=uuid4(),
+            guild_id=1,
+            title="Hidden Cache",
+            published_at=datetime.now(timezone.utc),
+            completed_at=datetime.now(timezone.utc),
+        )
+
+        @asynccontextmanager
+        async def fake_transaction():
+            yield
+
+        session = SimpleNamespace(
+            begin=Mock(side_effect=fake_transaction),
+            scalar=AsyncMock(return_value=challenge),
+            execute=AsyncMock(),
+            add=Mock(),
+        )
+
+        @asynccontextmanager
+        async def fake_session_scope():
+            yield session
+
+        with patch("challenges.session_scope", fake_session_scope):
+            with self.assertRaisesRegex(ValueError, "already been completed"):
+                asyncio.run(
+                    award_challenge_rewards(
+                        guild_id=1,
+                        challenge_id=challenge.id,
+                        actor_discord_id=777341204047331348,
+                        winners=[123],
+                        participants=[],
+                        winner_price=Decimal("5.00"),
+                        participants_price=None,
+                    )
+                )
+
+        session.execute.assert_not_awaited()
 
     def test_economy_log_message_contains_transaction_details(self):
         content = _economy_log_content(
@@ -292,6 +426,7 @@ class ShopFeatureTests(unittest.TestCase):
         self.assertIn("delivery_method", LogChannelConfig.__table__.c)
         self.assertIn("channel_id", ChallengeChannelConfig.__table__.c)
         self.assertIn("banner_data", Challenge.__table__.c)
+        self.assertIn("completed_at", Challenge.__table__.c)
         self.assertIsNotNone(ShopItem.image_data)
         self.assertIsNotNone(ShopInventoryItem.removal_refunded)
 
@@ -310,6 +445,7 @@ class ShopFeatureTests(unittest.TestCase):
         commands = {command.name for command in bot.tree.get_commands()}
         self.assertIn("shop", commands)
         self.assertIn("challenge", commands)
+        self.assertIn("edit-challenge", commands)
         self.assertIn("inventory", commands)
         self.assertEqual(shop.name, "shop")
         self.assertEqual(inventory.name, "inventory")

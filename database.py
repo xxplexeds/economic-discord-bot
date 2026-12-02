@@ -89,6 +89,12 @@ async def initialize_database() -> None:
         await connection.run_sync(Base.metadata.create_all)
         await connection.execute(
             text(
+                "ALTER TABLE challenges "
+                "ADD COLUMN IF NOT EXISTS completed_at TIMESTAMPTZ"
+            )
+        )
+        await connection.execute(
+            text(
                 "ALTER TABLE economy_transactions "
                 "ADD COLUMN IF NOT EXISTS logged_at TIMESTAMPTZ"
             )

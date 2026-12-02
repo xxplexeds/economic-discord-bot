@@ -102,6 +102,7 @@ type ChallengeSummary = {
   discord_channel_id: string | null;
   discord_message_id: string | null;
   published_at: string | null;
+  completed_at: string | null;
   publish_error: string | null;
 };
 type ShopRole = { id: string; name: string; position: number };
@@ -1382,7 +1383,7 @@ export default function Home() {
           </article>
           <article className="panel lookup-panel">
             <div className="panel-heading"><div><p className="eyebrow">ENGAGEMENT</p><h3>Challenges</h3></div><span className="panel-symbol">✦</span></div>
-            <p className="muted">Choose where challenge announcements are posted, then create a Components V2 card with a title, in-game location, optional details, and an optional 21:9 banner. Only the designated Access control manager can publish.</p>
+            <p className="muted">Choose where challenge announcements are posted, then create a Components V2 card with a title, in-game location, optional details, and an optional 21:9 banner. The designated manager can use <code>/edit-challenge</code> to award winners and participants; the challenge closes after rewards are submitted.</p>
             {challengeSettings
               ? <>
                   <form className="bank-form challenge-channel-form" onSubmit={(event) => void saveChallengeChannel(event)}>
@@ -1414,7 +1415,7 @@ export default function Home() {
                       ? <p className="muted">No challenges created yet.</p>
                       : challenges.map((challenge) => <div className="challenge-admin-row" key={challenge.id}>
                           <div><strong>{challenge.title}</strong><small>{challenge.location} · {challenge.created_at ? date(challenge.created_at) : "Just created"}</small></div>
-                          <span className={challenge.published_at ? "challenge-published" : "challenge-pending"}>{challenge.published_at ? "Published" : "Pending"}</span>
+                          <span className={challenge.completed_at ? "challenge-completed" : challenge.published_at ? "challenge-published" : "challenge-pending"}>{challenge.completed_at ? "Completed" : challenge.published_at ? "Active" : "Pending"}</span>
                           {challenge.publish_error && <small className="challenge-publish-error">{challenge.publish_error}</small>}
                         </div>)}
                   </div>

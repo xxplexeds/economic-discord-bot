@@ -43,7 +43,8 @@ Bank limits and the exact deposit/withdrawal rules still need to be decided.
 - If an item has an optional Discord role reward, the bot grants it after the purchase commits and records whether the role grant succeeded. The bot must have Manage Roles permission and a role hierarchy high enough to grant the role.
 - Purchase receipts remain in `/inventory` and admin member lookup if an administrator removes the item. Admins can remove a member's purchase with or without a wallet refund; finite stock is restored, the reward role is revoked when present, and the action is audited.
 - The Access control panel can optionally route admin audit actions, wallet transactions, and shared-bank activity to one text channel. Logs can be sent by the bot or by a webhook created/reused by the bot; webhook delivery requires Manage Webhooks permission.
-- The designated Access control manager can configure a challenge channel and publish announcements using `/challenge` or the dashboard Engagement section. Challenge cards use Components V2, require a title and in-game location, and support an optional description and 21:9 banner; they do not track participants or grant rewards.
+- The designated Access control manager can configure a challenge channel and publish announcements using `/challenge` or the dashboard Engagement section. Challenge cards use Components V2, require a title and in-game location, and support an optional description and 21:9 banner.
+- `/edit-challenge` lets the manager select an active published challenge, set separate winner and participant wallet amounts, and choose multiple recipients in private controls (up to 25 per selection; repeat selections for more). Rewards, transaction history, and the audit log are recorded atomically; the challenge closes after a successful payout and cannot be paid twice.
 
 ## Taxes
 

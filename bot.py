@@ -20,8 +20,10 @@ from balance_access import (
     has_economy_test_command_access,
 )
 from challenges import (
+    award_challenge_rewards,
     create_challenge,
     get_challenge_channel_id,
+    list_active_challenges,
     get_pending_challenges,
     mark_challenge_publish_failed,
     mark_challenge_published,
@@ -1280,6 +1282,166 @@ class ChallengeCardView(discord.ui.LayoutView):
                 accent_colour=0x78E5BE,
             )
         )
+
+
+class ChallengeRewardView(discord.ui.View):
+    def __init__(
+        self,
+        *,
+        owner_id: int,
+        guild_id: int,
+        challenge_id: UUID,
+        winner_price: Optional[Decimal],
+        participants_price: Optional[Decimal],
+    ) -> None:
+        super().__init__(timeout=900)
+        self.owner_id = owner_id
+        self.guild_id = guild_id
+        self.challenge_id = challenge_id
+        self.winner_price = winner_price
+        self.participants_price = participants_price
+        self.winners: list[int] = []
+        self.participants: list[int] = []
+
+        self.winner_select = discord.ui.UserSelect(
+            placeholder="Select winners",
+            min_values=1,
+            max_values=25,
+            disabled=winner_price is None,
+        )
+        self.winner_select.callback = self._select_winners
+        self.add_item(self.winner_select)
+
+        self.participant_select = discord.ui.UserSelect(
+            placeholder="Select participants",
+            min_values=1,
+            max_values=25,
+            disabled=participants_price is None,
+        )
+        self.participant_select.callback = self._select_participants
+        self.add_item(self.participant_select)
+
+        self.award_button = discord.ui.Button(
+            label="Award rewards and complete challenge",
+            style=discord.ButtonStyle.success,
+        )
+        self.award_button.callback = self._award_rewards
+        self.add_item(self.award_button)
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if (
+            interaction.user.id != self.owner_id
+            or interaction.guild_id != self.guild_id
+            or not can_manage_balance_command_roles(interaction.user.id)
+        ):
+            await interaction.response.send_message(
+                "Only the manager who started this payout can use these controls.",
+                ephemeral=True,
+            )
+            return False
+        return True
+
+    async def _select_winners(self, interaction: discord.Interaction) -> None:
+        self.winners = list(
+            dict.fromkeys(
+                [*self.winners, *(member.id for member in self.winner_select.values)]
+            )
+        )
+        self.winner_select.placeholder = (
+            f"Select winners ({len(self.winners)} selected)"
+        )
+        await interaction.response.edit_message(view=self)
+
+    async def _select_participants(self, interaction: discord.Interaction) -> None:
+        self.participants = list(
+            dict.fromkeys(
+                [
+                    *self.participants,
+                    *(member.id for member in self.participant_select.values),
+                ]
+            )
+        )
+        self.participant_select.placeholder = (
+            f"Select participants ({len(self.participants)} selected)"
+        )
+        await interaction.response.edit_message(view=self)
+
+    async def _award_rewards(self, interaction: discord.Interaction) -> None:
+        if not self.winners and not self.participants:
+            await interaction.response.send_message(
+                "Select at least one winner or participant first.",
+                ephemeral=True,
+            )
+            return
+        if self.winner_price is not None and not self.winners:
+            await interaction.response.send_message(
+                "Select at least one winner, or rerun without winner-price.",
+                ephemeral=True,
+            )
+            return
+        if self.participants_price is not None and not self.participants:
+            await interaction.response.send_message(
+                "Select at least one participant, or rerun without participants-price.",
+                ephemeral=True,
+            )
+            return
+
+        self.award_button.disabled = True
+        await interaction.response.edit_message(
+            content="Processing challenge rewards…",
+            view=self,
+        )
+        try:
+            title, winner_count, participant_count = await award_challenge_rewards(
+                guild_id=self.guild_id,
+                challenge_id=self.challenge_id,
+                actor_discord_id=self.owner_id,
+                winners=self.winners,
+                participants=self.participants,
+                winner_price=self.winner_price,
+                participants_price=self.participants_price,
+            )
+        except ValueError as error:
+            self.award_button.disabled = False
+            await interaction.edit_original_response(
+                content=str(error),
+                view=self,
+                allowed_mentions=discord.AllowedMentions.none(),
+            )
+            return
+        except Exception:
+            logger.exception(
+                "Failed to award challenge %s in guild %s",
+                self.challenge_id,
+                self.guild_id,
+            )
+            self.award_button.disabled = False
+            await interaction.edit_original_response(
+                content="I couldn't complete these rewards. No balance changes were applied.",
+                view=self,
+            )
+            return
+
+        details = []
+        if winner_count:
+            details.append(
+                f"{winner_count} winner(s) × {self.winner_price:,.2f} {FIHCOIN}"
+            )
+        if participant_count:
+            details.append(
+                f"{participant_count} participant(s) × "
+                f"{self.participants_price:,.2f} {FIHCOIN}"
+            )
+        await interaction.edit_original_response(
+            content=(
+                f"Completed **{discord.utils.escape_markdown(title)}** and awarded "
+                + " and ".join(details)
+                + "."
+            ),
+            view=None,
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
+        self.stop()
 
 
 async def _publish_challenge(challenge: Challenge) -> None:
@@ -2865,6 +3027,151 @@ async def create_challenge_command(
         f"Queued **{discord.utils.escape_markdown(normalized_title)}** for <#{channel_id}>. "
         "It will be published shortly.",
         ephemeral=True,
+        allowed_mentions=discord.AllowedMentions.none(),
+    )
+
+
+async def _active_challenge_autocomplete(
+    interaction: discord.Interaction,
+    current: str,
+) -> list[app_commands.Choice[str]]:
+    if (
+        interaction.guild is None
+        or not can_manage_balance_command_roles(interaction.user.id)
+    ):
+        return []
+    try:
+        challenges = await list_active_challenges(interaction.guild.id)
+    except Exception:
+        logger.exception(
+            "Failed to load active challenges for guild %s",
+            interaction.guild.id,
+        )
+        return []
+
+    query = current.casefold().strip()
+    return [
+        app_commands.Choice(
+            name=f"{challenge.title[:70]} · {str(challenge.id)[:8]}",
+            value=str(challenge.id),
+        )
+        for challenge in challenges
+        if not query or query in challenge.title.casefold()
+    ][:25]
+
+
+@bot.tree.command(
+    name="edit-challenge",
+    description="Award Fihcoin to challenge winners and/or participants.",
+)
+@app_commands.guild_only()
+@app_commands.rename(
+    winner_price="winner-price",
+    participants_price="participants-price",
+)
+@app_commands.describe(
+    challenge="Choose a published challenge that has not been rewarded.",
+    winner_price="Optional Fihcoin amount per winner (up to two decimals).",
+    participants_price="Optional Fihcoin amount per participant (up to two decimals).",
+)
+@app_commands.autocomplete(challenge=_active_challenge_autocomplete)
+async def edit_challenge_command(
+    interaction: discord.Interaction,
+    challenge: str,
+    winner_price: Optional[str] = None,
+    participants_price: Optional[str] = None,
+) -> None:
+    if interaction.guild is None:
+        await interaction.response.send_message(
+            "Challenge rewards can only be managed in a server.",
+            ephemeral=True,
+        )
+        return
+    if not can_manage_balance_command_roles(interaction.user.id):
+        await interaction.response.send_message(
+            "Only the designated Access control manager can award challenge rewards.",
+            ephemeral=True,
+        )
+        return
+    if winner_price is None and participants_price is None:
+        await interaction.response.send_message(
+            "Enter a winner price, a participant price, or both.",
+            ephemeral=True,
+        )
+        return
+
+    try:
+        winner_amount = (
+            _parse_admin_adjustment_amount(winner_price)
+            if winner_price is not None
+            else None
+        )
+        participants_amount = (
+            _parse_admin_adjustment_amount(participants_price)
+            if participants_price is not None
+            else None
+        )
+    except ValueError as error:
+        await interaction.response.send_message(str(error), ephemeral=True)
+        return
+    try:
+        challenge_id = UUID(challenge)
+    except ValueError:
+        await interaction.response.send_message(
+            "Choose a challenge from the active challenge list.",
+            ephemeral=True,
+        )
+        return
+
+    await interaction.response.defer(ephemeral=True, thinking=True)
+    try:
+        active_challenges = await list_active_challenges(interaction.guild.id)
+        selected_challenge = next(
+            (
+                item
+                for item in active_challenges
+                if item.id == challenge_id
+            ),
+            None,
+        )
+        if selected_challenge is None:
+            await interaction.followup.send(
+                "That challenge is no longer active. Choose another from the list.",
+                ephemeral=True,
+            )
+            return
+    except Exception:
+        logger.exception(
+            "Failed to validate challenge %s for guild %s",
+            challenge_id,
+            interaction.guild.id,
+        )
+        await interaction.followup.send(
+            "I couldn't load active challenges. Please try again.",
+            ephemeral=True,
+        )
+        return
+
+    view = ChallengeRewardView(
+        owner_id=interaction.user.id,
+        guild_id=interaction.guild.id,
+        challenge_id=challenge_id,
+        winner_price=winner_amount,
+        participants_price=participants_amount,
+    )
+    price_details = []
+    if winner_amount is not None:
+        price_details.append(f"winner: {winner_amount:,.2f} {FIHCOIN}")
+    if participants_amount is not None:
+        price_details.append(
+            f"participant: {participants_amount:,.2f} {FIHCOIN}"
+        )
+    view.message = await interaction.followup.send(
+        f"Select recipients for **{discord.utils.escape_markdown(selected_challenge.title)}** "
+        f"({'; '.join(price_details)}). Select up to 25 at a time; repeat to add more. "
+        "The challenge closes after rewards are awarded.",
+        view=view,
+        wait=True,
         allowed_mentions=discord.AllowedMentions.none(),
     )
 

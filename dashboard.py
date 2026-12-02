@@ -1482,6 +1482,7 @@ def _challenge_payload(challenge: Any) -> dict[str, Any]:
             str(challenge.discord_message_id) if challenge.discord_message_id else None
         ),
         "published_at": challenge.published_at.isoformat() if challenge.published_at else None,
+        "completed_at": challenge.completed_at.isoformat() if challenge.completed_at else None,
         "publish_error": challenge.last_publish_error,
     }
 

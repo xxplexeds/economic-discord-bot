@@ -474,6 +474,7 @@ class Challenge(Base):
     discord_channel_id: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)
     discord_message_id: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)
     published_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    completed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     last_publish_error: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),

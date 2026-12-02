@@ -45,6 +45,14 @@ form for challenge announcements. The designated manager can also use
 `/challenge`; both paths publish the same Components V2 card with a required
 title and in-game location, optional description, and optional PNG/JPEG/GIF/
 WebP banner center-cropped to 21:9.
+The manager can use `/edit-challenge` to select an active challenge, set a
+per-winner and/or per-participant reward, then choose recipients in private
+multi-select controls (up to 25 per selection; repeat selections for more).
+For example, set `winner-price` and/or `participants-price` in the command,
+select the corresponding recipients, then submit.
+Submitting awards credits wallets, records transactions and an audit entry
+atomically. A challenge closes after a successful award and cannot be paid
+twice.
 
 Server administrators can inspect a member's shop receipts in Member lookup.
 They can remove a purchased item with or without refunding its original price

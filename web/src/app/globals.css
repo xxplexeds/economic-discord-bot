@@ -229,9 +229,10 @@ td:first-child { display: flex; align-items: center; gap: 9px; text-transform: c
 .challenge-admin-row > div { display: grid; min-width: 0; gap: 4px; }
 .challenge-admin-row strong { overflow-wrap: anywhere; font-size: 11px; }
 .challenge-admin-row small { color: var(--soft); font-size: 9px; overflow-wrap: anywhere; }
-.challenge-published, .challenge-pending { font-size: 9px; }
+.challenge-published, .challenge-pending, .challenge-completed { font-size: 9px; }
 .challenge-published { color: var(--mint); }
 .challenge-pending { color: #e6bf82; }
+.challenge-completed { color: #b7a3ff; }
 .challenge-admin-row .challenge-publish-error { grid-column: 1 / -1; color: var(--danger); }
 .shop-item-row { display: flex; align-items: center; justify-content: space-between; gap: 14px; border-bottom: 1px solid #ffffff0b; padding: 11px 0; }
 .shop-item-thumbnail { width: 52px; height: 52px; flex: 0 0 52px; border-radius: 9px; object-fit: cover; }
