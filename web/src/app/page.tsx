@@ -54,6 +54,21 @@ type AdminMember = {
   bank_id: string | null;
   bank_name: string | null;
 };
+type AdminShopPurchase = {
+  receipt_id: string;
+  item_name: string;
+  item_emoji: string;
+  price_paid: string;
+  discord_role_id: string | null;
+  role_fulfillment_status: string;
+  role_revocation_status: string;
+  created_at: string | null;
+  is_removed: boolean;
+  removed_at: string | null;
+  removed_by: string | null;
+  removal_refunded: boolean;
+  removal_reason: string | null;
+};
 type BankProfile = {
   id: string;
   name: string;
@@ -67,6 +82,29 @@ type BankProfile = {
 type BankSummary = { id: string; name: string; owner_id: string; member_count: number };
 type BalanceCommandRole = { id: string; name: string; position: number; assigned: boolean };
 type EconomyTestAccess = { enabled: boolean; roles: BalanceCommandRole[] };
+type EconomyLogging = {
+  channel_id: string | null;
+  delivery_method: "bot" | "webhook";
+  channels: Array<{ id: string; name: string }>;
+};
+type ChallengeSettings = {
+  channel_id: string | null;
+  channels: Array<{ id: string; name: string }>;
+};
+type ChallengeSummary = {
+  id: string;
+  title: string;
+  location: string;
+  description: string | null;
+  banner_url: string | null;
+  created_by: string;
+  created_at: string | null;
+  discord_channel_id: string | null;
+  discord_message_id: string | null;
+  published_at: string | null;
+  completed_at: string | null;
+  publish_error: string | null;
+};
 type ShopRole = { id: string; name: string; position: number };
 type ShopItem = {
   id: string;
@@ -77,6 +115,7 @@ type ShopItem = {
   stock: number | null;
   role_id: string | null;
   role_name: string | null;
+  image_url: string | null;
   is_active: boolean;
 };
 type ShopManagementData = { items: ShopItem[]; roles: ShopRole[] };
@@ -147,6 +186,16 @@ export default function Home() {
   const [economyTestAccess, setEconomyTestAccess] = useState<EconomyTestAccess | null>(null);
   const [testerRoleToAssign, setTesterRoleToAssign] = useState("");
   const [economyTestAccessError, setEconomyTestAccessError] = useState("");
+  const [economyLogging, setEconomyLogging] = useState<EconomyLogging | null>(null);
+  const [economyLoggingError, setEconomyLoggingError] = useState("");
+  const [challengeSettings, setChallengeSettings] = useState<ChallengeSettings | null>(null);
+  const [challengeSettingsError, setChallengeSettingsError] = useState("");
+  const [challenges, setChallenges] = useState<ChallengeSummary[]>([]);
+  const [challengeTitle, setChallengeTitle] = useState("");
+  const [challengeLocation, setChallengeLocation] = useState("");
+  const [challengeDescription, setChallengeDescription] = useState("");
+  const [challengeBanner, setChallengeBanner] = useState<File | null>(null);
+  const [challengeBannerPreview, setChallengeBannerPreview] = useState<string | null>(null);
   const [shopItems, setShopItems] = useState<ShopItem[]>([]);
   const [shopRoles, setShopRoles] = useState<ShopRole[]>([]);
   const [editingShopItem, setEditingShopItem] = useState<ShopItem | null>(null);
@@ -156,6 +205,9 @@ export default function Home() {
   const [shopPrice, setShopPrice] = useState("");
   const [shopStock, setShopStock] = useState("");
   const [shopRoleId, setShopRoleId] = useState("");
+  const [shopImage, setShopImage] = useState<File | null>(null);
+  const [shopImagePreview, setShopImagePreview] = useState<string | null>(null);
+  const [removeShopImage, setRemoveShopImage] = useState(false);
   const [bankProfile, setBankProfile] = useState<BankProfile | null>(null);
   const [bankName, setBankName] = useState("");
   const [bankDescription, setBankDescription] = useState("");
@@ -164,6 +216,10 @@ export default function Home() {
   const [disbandConfirmation, setDisbandConfirmation] = useState("");
   const [search, setSearch] = useState("");
   const [selected, setSelected] = useState<AdminMember | null>(null);
+  const [memberShopPurchases, setMemberShopPurchases] = useState<AdminShopPurchase[]>([]);
+  const [memberShopPurchasesLoading, setMemberShopPurchasesLoading] = useState(false);
+  const [memberShopPurchasesError, setMemberShopPurchasesError] = useState("");
+  const [removingPurchaseId, setRemovingPurchaseId] = useState<string | null>(null);
   const [selectedBankId, setSelectedBankId] = useState("");
   const [accountType, setAccountType] = useState<"wallet" | "bank">("wallet");
   const [balance, setBalance] = useState("");
@@ -174,6 +230,26 @@ export default function Home() {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [loginMessage, setLoginMessage] = useState("");
+
+  useEffect(() => {
+    if (!shopImage) {
+      setShopImagePreview(null);
+      return;
+    }
+    const previewUrl = URL.createObjectURL(shopImage);
+    setShopImagePreview(previewUrl);
+    return () => URL.revokeObjectURL(previewUrl);
+  }, [shopImage]);
+
+  useEffect(() => {
+    if (!challengeBanner) {
+      setChallengeBannerPreview(null);
+      return;
+    }
+    const previewUrl = URL.createObjectURL(challengeBanner);
+    setChallengeBannerPreview(previewUrl);
+    return () => URL.revokeObjectURL(previewUrl);
+  }, [challengeBanner]);
 
   const loadShopData = useCallback(async () => {
     const data = await apiRequest<ShopManagementData>("/api/admin/shop");
@@ -213,6 +289,37 @@ export default function Home() {
     }
   }, []);
 
+  const reloadEconomyLogging = useCallback(async () => {
+    setEconomyLoggingError("");
+    try {
+      const settings = await apiRequest<EconomyLogging>("/api/admin/economy-logging");
+      setEconomyLogging(settings);
+      return true;
+    } catch (requestError) {
+      setEconomyLogging(null);
+      setEconomyLoggingError(errorText(requestError));
+      return false;
+    }
+  }, []);
+
+  const reloadChallengeData = useCallback(async () => {
+    setChallengeSettingsError("");
+    try {
+      const [settings, challengeList] = await Promise.all([
+        apiRequest<ChallengeSettings>("/api/admin/challenges/settings"),
+        apiRequest<{ items: ChallengeSummary[] }>("/api/admin/challenges"),
+      ]);
+      setChallengeSettings(settings);
+      setChallenges(challengeList.items);
+      return true;
+    } catch (requestError) {
+      setChallengeSettings(null);
+      setChallenges([]);
+      setChallengeSettingsError(errorText(requestError));
+      return false;
+    }
+  }, []);
+
   const loadPage = useCallback(async (offset = 0) => {
     setBusy(true);
     setError("");
@@ -234,6 +341,8 @@ export default function Home() {
         await Promise.all([
           reloadCommandRoles(),
           reloadEconomyTestAccess(),
+          reloadEconomyLogging(),
+          reloadChallengeData(),
         ]);
       } else {
         setCommandRoles([]);
@@ -242,6 +351,11 @@ export default function Home() {
         setEconomyTestAccess(null);
         setTesterRoleToAssign("");
         setEconomyTestAccessError("");
+        setEconomyLogging(null);
+        setEconomyLoggingError("");
+        setChallengeSettings(null);
+        setChallengeSettingsError("");
+        setChallenges([]);
       }
       if (signedIn.can_manage_shop) {
         await loadShopData();
@@ -272,7 +386,7 @@ export default function Home() {
     } finally {
       setBusy(false);
     }
-  }, [loadShopData, reloadCommandRoles, reloadEconomyTestAccess]);
+  }, [loadShopData, reloadChallengeData, reloadCommandRoles, reloadEconomyLogging, reloadEconomyTestAccess]);
 
   useEffect(() => {
     void loadPage();
@@ -293,8 +407,106 @@ export default function Home() {
       );
       setMembers(result.items);
       setSelected(null);
+      setMemberShopPurchases([]);
+      setMemberShopPurchasesError("");
     } catch (requestError) {
       setError(errorText(requestError));
+    }
+  }
+
+  async function loadMemberShopPurchases(memberId: string) {
+    setMemberShopPurchasesLoading(true);
+    setMemberShopPurchasesError("");
+    try {
+      const result = await apiRequest<{ items: AdminShopPurchase[] }>(
+        `/api/admin/members/${memberId}/shop-inventory`,
+      );
+      setMemberShopPurchases(result.items);
+    } catch (requestError) {
+      setMemberShopPurchases([]);
+      setMemberShopPurchasesError(errorText(requestError));
+    } finally {
+      setMemberShopPurchasesLoading(false);
+    }
+  }
+
+  function selectAdminMember(member: AdminMember) {
+    setSelected(member);
+    setBalance(member.wallet);
+    setAccountType("wallet");
+    setSelectedBankId(member.bank_id || "");
+    setMemberShopPurchases([]);
+    setMemberShopPurchasesError("");
+    void loadMemberShopPurchases(member.id);
+  }
+
+  async function removeMemberShopPurchase(
+    purchase: AdminShopPurchase,
+    refund: boolean,
+  ) {
+    if (!selected || !auth) return;
+    const refundText = refund ? `refund ${money(purchase.price_paid)} to their wallet` : "remove it without a refund";
+    if (!window.confirm(`Remove ${purchase.item_name} from ${selected.name}'s inventory and ${refundText}? Finite stock will be restored and the item's Discord role will be revoked.`)) return;
+    const reason = window.prompt("Enter a reason for this audited removal:");
+    if (!reason?.trim()) return;
+
+    setRemovingPurchaseId(purchase.receipt_id);
+    setError("");
+    setNotice("");
+    try {
+      const result = await apiRequest<{
+        refunded: boolean;
+        refund_amount: string;
+        role_revocation_status: string;
+      }>(
+        `/api/admin/members/${selected.id}/shop-inventory/${purchase.receipt_id}/remove`,
+        {
+          method: "POST",
+          headers: { "X-CSRF-Token": auth.csrf_token },
+          body: JSON.stringify({ refund, reason: reason.trim() }),
+        },
+      );
+      setNotice(
+        `Removed ${purchase.item_name} from ${selected.name}'s inventory` +
+        (result.refunded ? ` and refunded ${money(result.refund_amount)}.` : " without a refund.") +
+        (result.role_revocation_status === "failed"
+          ? " Discord could not remove the reward role; use Retry role removal below."
+          : ""),
+      );
+      await loadMemberShopPurchases(selected.id);
+      const refreshed = await apiRequest<{ items: AdminMember[] }>(
+        `/api/admin/members?query=${encodeURIComponent(search.trim())}`,
+      );
+      setMembers(refreshed.items);
+      setSelected(refreshed.items.find((member) => member.id === selected.id) || selected);
+    } catch (requestError) {
+      setError(errorText(requestError));
+    } finally {
+      setRemovingPurchaseId(null);
+    }
+  }
+
+  async function retryShopRoleRevocation(purchase: AdminShopPurchase) {
+    if (!selected || !auth) return;
+    setRemovingPurchaseId(purchase.receipt_id);
+    setError("");
+    setNotice("");
+    try {
+      const result = await apiRequest<{ role_revocation_status: string }>(
+        `/api/admin/members/${selected.id}/shop-inventory/${purchase.receipt_id}/retry-role-revocation`,
+        {
+          method: "POST",
+          headers: { "X-CSRF-Token": auth.csrf_token },
+        },
+      );
+      setNotice(result.role_revocation_status === "failed"
+        ? "Discord still could not remove the role. Check the bot's Manage Roles permission and hierarchy."
+        : "Shop reward role cleanup is complete.");
+      await loadMemberShopPurchases(selected.id);
+    } catch (requestError) {
+      setError(errorText(requestError));
+    } finally {
+      setRemovingPurchaseId(null);
     }
   }
 
@@ -496,6 +708,94 @@ export default function Home() {
     }
   }
 
+  async function saveEconomyLogging(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!auth || !economyLogging) return;
+    setSaving(true);
+    setError("");
+    setNotice("");
+    try {
+      const saved = await apiRequest<{ enabled: boolean; delivery_method: "bot" | "webhook" }>(
+        "/api/admin/economy-logging",
+        {
+          method: "PUT",
+          headers: { "X-CSRF-Token": auth.csrf_token },
+          body: JSON.stringify({
+            channel_id: economyLogging.channel_id || null,
+            delivery_method: economyLogging.delivery_method,
+          }),
+        },
+      );
+      const refreshed = await reloadEconomyLogging();
+      setNotice(refreshed
+        ? saved.enabled
+          ? `Economy logging is enabled using ${saved.delivery_method === "webhook" ? "a webhook" : "the bot"} in the selected channel.`
+          : "Economy logging is disabled."
+        : "Logging settings were saved, but could not be refreshed.");
+    } catch (requestError) {
+      setError(errorText(requestError));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function saveChallengeChannel(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!auth || !challengeSettings) return;
+    setSaving(true);
+    setError("");
+    setNotice("");
+    try {
+      await apiRequest("/api/admin/challenges/settings", {
+        method: "PUT",
+        headers: { "X-CSRF-Token": auth.csrf_token },
+        body: JSON.stringify({ channel_id: challengeSettings.channel_id || null }),
+      });
+      const refreshed = await reloadChallengeData();
+      setNotice(refreshed
+        ? challengeSettings.channel_id
+          ? "Challenge channel saved."
+          : "Challenge publishing is disabled."
+        : "Challenge channel was saved, but settings could not be refreshed.");
+    } catch (requestError) {
+      setError(errorText(requestError));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function createChallenge(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!auth || !challengeSettings?.channel_id) return;
+    setSaving(true);
+    setError("");
+    setNotice("");
+    try {
+      const formData = new FormData();
+      formData.append("title", challengeTitle.trim());
+      formData.append("location", challengeLocation.trim());
+      formData.append("description", challengeDescription.trim());
+      if (challengeBanner) formData.append("banner", challengeBanner);
+      await apiRequest<ChallengeSummary>("/api/admin/challenges", {
+        method: "POST",
+        headers: { "X-CSRF-Token": auth.csrf_token },
+        body: formData,
+      });
+      setChallengeTitle("");
+      setChallengeLocation("");
+      setChallengeDescription("");
+      setChallengeBanner(null);
+      const refreshed = await reloadChallengeData();
+      setNotice(refreshed
+        ? "Challenge queued for publication."
+        : "Challenge was created, but the challenge list could not be refreshed.");
+    } catch (requestError) {
+      setError(errorText(requestError));
+    } finally {
+      setSaving(false);
+    }
+  }
+
   async function assignTesterRole(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!auth || !testerRoleToAssign) return;
@@ -549,6 +849,8 @@ export default function Home() {
     setShopPrice("");
     setShopStock("");
     setShopRoleId("");
+    setShopImage(null);
+    setRemoveShopImage(false);
   }
 
   function editShopItem(item: ShopItem) {
@@ -559,6 +861,8 @@ export default function Home() {
     setShopPrice(item.price);
     setShopStock(item.stock === null ? "" : String(item.stock));
     setShopRoleId(item.role_id || "");
+    setShopImage(null);
+    setRemoveShopImage(false);
     setError("");
     setNotice("");
   }
@@ -584,7 +888,7 @@ export default function Home() {
         stock: stockValue,
         role_id: shopRoleId || null,
       };
-      await apiRequest(
+      const savedItem = await apiRequest<{ id: string }>(
         editingShopItem
           ? `/api/admin/shop/items/${editingShopItem.id}`
           : "/api/admin/shop/items",
@@ -594,8 +898,47 @@ export default function Home() {
           body: JSON.stringify(payload),
         },
       );
+      try {
+        if (shopImage) {
+          const formData = new FormData();
+          formData.append("image", shopImage);
+          await apiRequest(
+            `/api/admin/shop/items/${savedItem.id}/image`,
+            {
+              method: "POST",
+              headers: { "X-CSRF-Token": auth.csrf_token },
+              body: formData,
+            },
+          );
+        } else if (removeShopImage && editingShopItem?.image_url) {
+          await apiRequest(
+            `/api/admin/shop/items/${savedItem.id}/image`,
+            {
+              method: "DELETE",
+              headers: { "X-CSRF-Token": auth.csrf_token },
+            },
+          );
+        }
+      } catch (imageError) {
+        await loadShopData();
+        if (!editingShopItem) {
+          setEditingShopItem({
+            id: savedItem.id,
+            ...payload,
+            role_name: null,
+            image_url: null,
+            is_active: true,
+          });
+        }
+        setError(`Item details were saved, but its image could not be updated: ${errorText(imageError)}`);
+        return;
+      }
       await loadShopData();
-      setNotice(editingShopItem ? "Shop item updated." : "Shop item created.");
+      setNotice(
+        editingShopItem
+          ? "Shop item updated."
+          : "Shop item created.",
+      );
       resetShopForm();
     } catch (requestError) {
       setError(errorText(requestError));
@@ -816,7 +1159,7 @@ export default function Home() {
             <form className="search-form" onSubmit={(event) => void searchMembers(event)}>
               <span>⌕</span><input value={search} onChange={(event) => setSearch(event.target.value)} minLength={2} placeholder="Search a name or Discord ID..." required /><button className="button primary" type="submit">Search</button>
             </form>
-            {members.length > 0 && <div className="member-results">{members.map((member) => <button key={member.id} className={`member-row ${selected?.id === member.id ? "selected" : ""}`} onClick={() => { setSelected(member); setBalance(member.wallet); setAccountType("wallet"); setSelectedBankId(member.bank_id || ""); }}>
+            {members.length > 0 && <div className="member-results">{members.map((member) => <button key={member.id} className={`member-row ${selected?.id === member.id ? "selected" : ""}`} onClick={() => selectAdminMember(member)}>
               {member.avatar_url ? <img src={member.avatar_url} alt="" /> : <span className="avatar-fallback">{member.name.slice(0, 1).toUpperCase()}</span>}
               <span className="member-name"><strong>{member.name}</strong><small>{member.username} · {member.id}{member.bank_name ? ` · ${member.bank_name}` : " · no bank"}</small></span>
               <span className="member-balance">{money(member.total)}<small>total balance</small></span>
@@ -845,6 +1188,33 @@ export default function Home() {
               {selected.bank_name && <small className="current-bank">Current bank: {selected.bank_name}</small>}
               <div className="form-actions"><span>{selected.bank_id ? "Switch bank membership" : "Assign to a bank"}</span><button className="button primary" type="submit" disabled={saving || !selectedBankId}>{saving ? "Moving..." : "Move member"}</button></div>
             </form>}
+            {selected && <div className="balance-form shop-inventory-admin">
+              <div className="form-heading"><div><p className="eyebrow">SHOP RECEIPTS</p><h4>{selected.name}'s purchases</h4></div></div>
+              {memberShopPurchasesLoading
+                ? <p className="muted">Loading purchase receipts...</p>
+                : memberShopPurchasesError
+                  ? <div className="alert error"><span>{memberShopPurchasesError}</span><button className="button secondary" type="button" onClick={() => void loadMemberShopPurchases(selected.id)}>Retry</button></div>
+                  : memberShopPurchases.length === 0
+                    ? <p className="muted">No shop purchases found.</p>
+                    : <div className="access-role-list">{memberShopPurchases.map((purchase) => <div className="shop-purchase-admin-row" key={purchase.receipt_id}>
+                        <div>
+                          <strong>{purchase.item_emoji} {purchase.item_name}</strong>
+                          <small>Receipt {purchase.receipt_id} · {money(purchase.price_paid)} · {purchase.created_at ? date(purchase.created_at) : "Purchase date unavailable"}</small>
+                          <small>{purchase.is_removed
+                            ? `Removed · ${purchase.removal_refunded ? "refund issued" : "no refund"} · Role ${purchase.role_revocation_status}`
+                            : `Role grant: ${purchase.role_fulfillment_status}`}</small>
+                          {purchase.removal_reason && <small>Removal reason: {purchase.removal_reason}</small>}
+                        </div>
+                        {purchase.is_removed
+                          ? ["failed", "pending"].includes(purchase.role_revocation_status)
+                            ? <button className="button secondary" type="button" onClick={() => void retryShopRoleRevocation(purchase)} disabled={removingPurchaseId === purchase.receipt_id}>{removingPurchaseId === purchase.receipt_id ? "Retrying..." : "Retry role removal"}</button>
+                            : <span className="shop-inactive">Removed</span>
+                          : <div className="shop-item-actions">
+                              <button className="button danger" type="button" onClick={() => void removeMemberShopPurchase(purchase, true)} disabled={removingPurchaseId === purchase.receipt_id}>{removingPurchaseId === purchase.receipt_id ? "Removing..." : "Remove + refund"}</button>
+                              <button className="button secondary" type="button" onClick={() => void removeMemberShopPurchase(purchase, false)} disabled={removingPurchaseId === purchase.receipt_id}>Remove without refund</button>
+                            </div>}
+                      </div>)}</div>}
+            </div>}
           </article>
         </section>}
         {auth.can_manage_shop && <section id="shop" className="admin-section">
@@ -860,6 +1230,32 @@ export default function Home() {
                 <label>Stock <span className="input-hint">Blank means unlimited</span><input type="number" min="0" max="2147483647" step="1" value={shopStock} onChange={(event) => setShopStock(event.target.value)} placeholder="Unlimited" /></label>
               </div>
               <label>Description<textarea value={shopDescription} onChange={(event) => setShopDescription(event.target.value)} maxLength={500} rows={3} /></label>
+              <label>Optional item image<input
+                key={shopImage?.name || "shop-image"}
+                type="file"
+                accept="image/png,image/jpeg,image/gif,image/webp"
+                onChange={(event) => {
+                  setShopImage(event.target.files?.[0] || null);
+                  setRemoveShopImage(false);
+                }}
+              /></label>
+              {(shopImagePreview || (editingShopItem?.image_url && !removeShopImage)) && <div className="shop-image-preview">
+                <img
+                  src={shopImagePreview || imageUrl(editingShopItem?.image_url || "")}
+                  alt={`${shopName || "Shop item"} preview`}
+                />
+              </div>}
+              {editingShopItem?.image_url && <label className="shop-image-remove">
+                <input
+                  type="checkbox"
+                  checked={removeShopImage}
+                  onChange={(event) => {
+                    setRemoveShopImage(event.target.checked);
+                    if (event.target.checked) setShopImage(null);
+                  }}
+                />
+                Remove current item image
+              </label>}
               <label>Optional Discord role reward<select value={shopRoleId} onChange={(event) => setShopRoleId(event.target.value)}>
                 <option value="">No role reward</option>
                 {shopRoles.map((role) => <option key={role.id} value={role.id}>{role.name}</option>)}
@@ -873,6 +1269,7 @@ export default function Home() {
             <div className="access-role-list shop-item-list">
               <h4>Shop catalog</h4>
               {shopItems.length === 0 ? <p className="muted">No items yet. Create an item above to start the shop.</p> : shopItems.map((item) => <div className="shop-item-row" key={item.id}>
+                {item.image_url && <img className="shop-item-thumbnail" src={imageUrl(item.image_url)} alt="" />}
                 <div className="shop-item-summary">
                   <strong>{item.emoji} {item.name} {!item.is_active && <span className="shop-inactive">(inactive)</span>}</strong>
                   <small>{money(item.price)} · {item.stock === null ? "Unlimited stock" : `${item.stock.toLocaleString()} in stock`} · {item.role_id ? `Role: ${item.role_name || item.role_id}` : "No Discord role reward"}</small>
@@ -949,6 +1346,84 @@ export default function Home() {
                 </div>)}
               </div>
             </>}
+          </article>
+          <article className="panel lookup-panel">
+            <div className="panel-heading"><div><p className="eyebrow">AUDIT & ECONOMY</p><h3>Logging destination</h3></div><span className="panel-symbol">↗</span></div>
+            <p className="muted">Send admin audit actions, wallet transactions, and shared-bank activity to a server channel. Logging is optional and begins when you select a channel.</p>
+            {economyLogging
+              ? <form className="bank-form" onSubmit={(event) => void saveEconomyLogging(event)}>
+                  <label>Logging channel
+                    <select
+                      value={economyLogging.channel_id || ""}
+                      onChange={(event) => setEconomyLogging({ ...economyLogging, channel_id: event.target.value || null })}
+                    >
+                      <option value="">Disabled</option>
+                      {economyLogging.channels.map((channel) => <option key={channel.id} value={channel.id}>#{channel.name}</option>)}
+                    </select>
+                  </label>
+                  <label>Delivery method
+                    <select
+                      value={economyLogging.delivery_method}
+                      onChange={(event) => setEconomyLogging({
+                        ...economyLogging,
+                        delivery_method: event.target.value as "bot" | "webhook",
+                      })}
+                    >
+                      <option value="bot">Bot message</option>
+                      <option value="webhook">Webhook</option>
+                    </select>
+                    <small>Bot mode needs View Channel and Send Messages. Webhook mode creates or reuses a Fihcoin Economy Logs webhook and needs Manage Webhooks.</small>
+                  </label>
+                  <div className="form-actions"><span>{economyLogging.channel_id ? "Logs are delivered automatically." : "No logging channel selected."}</span><button className="button primary" type="submit" disabled={saving}>{saving ? "Saving..." : "Save logging"}</button></div>
+                </form>
+              : <div className="alert error">
+                  <span>Could not load logging settings: {economyLoggingError || "status unavailable"}.</span>
+                  <button className="button secondary" type="button" onClick={() => void reloadEconomyLogging()}>Retry</button>
+                </div>}
+          </article>
+          <article className="panel lookup-panel">
+            <div className="panel-heading"><div><p className="eyebrow">ENGAGEMENT</p><h3>Challenges</h3></div><span className="panel-symbol">✦</span></div>
+            <p className="muted">Choose where challenge announcements are posted, then create a Components V2 card with a title, in-game location, optional details, and an optional 21:9 banner. The designated manager can use <code>/edit-challenge</code> to award winners and participants; the challenge closes after rewards are submitted.</p>
+            {challengeSettings
+              ? <>
+                  <form className="bank-form challenge-channel-form" onSubmit={(event) => void saveChallengeChannel(event)}>
+                    <label>Challenge channel
+                      <select
+                        value={challengeSettings.channel_id || ""}
+                        onChange={(event) => setChallengeSettings({
+                          ...challengeSettings,
+                          channel_id: event.target.value || null,
+                        })}
+                      >
+                        <option value="">Disabled</option>
+                        {challengeSettings.channels.map((channel) => <option key={channel.id} value={channel.id}>#{channel.name}</option>)}
+                      </select>
+                    </label>
+                    <div className="form-actions"><span>{challengeSettings.channel_id ? "Ready to publish challenges." : "Choose a channel to enable publishing."}</span><button className="button primary" type="submit" disabled={saving}>{saving ? "Saving..." : "Save channel"}</button></div>
+                  </form>
+                  <form className="bank-form challenge-create-form" onSubmit={(event) => void createChallenge(event)}>
+                    <label>Title<input value={challengeTitle} onChange={(event) => setChallengeTitle(event.target.value)} maxLength={100} required placeholder="e.g. Find the hidden cache" /></label>
+                    <label>In-game location<input value={challengeLocation} onChange={(event) => setChallengeLocation(event.target.value)} maxLength={150} required placeholder="e.g. The old lighthouse" /></label>
+                    <label>Description<textarea value={challengeDescription} onChange={(event) => setChallengeDescription(event.target.value)} maxLength={1000} placeholder="Optional instructions or extra details" /></label>
+                    <label>Banner<input type="file" accept="image/png,image/jpeg,image/gif,image/webp" onChange={(event) => setChallengeBanner(event.target.files?.[0] || null)} /><small>Optional PNG, JPEG, GIF, or WebP · 8 MB max · center-cropped to 21:9</small></label>
+                    {challengeBannerPreview && <div className="challenge-banner-preview"><img src={challengeBannerPreview} alt="Challenge banner preview" /></div>}
+                    <div className="form-actions"><span>Publishes to the selected channel.</span><button className="button primary" type="submit" disabled={saving || !challengeSettings.channel_id}>{saving ? "Publishing..." : "Create challenge"}</button></div>
+                  </form>
+                  <div className="access-role-list challenge-history">
+                    <div className="challenge-history-heading"><h4>Recent challenges</h4><button className="button secondary" type="button" onClick={() => void reloadChallengeData()} disabled={saving}>Refresh</button></div>
+                    {challenges.length === 0
+                      ? <p className="muted">No challenges created yet.</p>
+                      : challenges.map((challenge) => <div className="challenge-admin-row" key={challenge.id}>
+                          <div><strong>{challenge.title}</strong><small>{challenge.location} · {challenge.created_at ? date(challenge.created_at) : "Just created"}</small></div>
+                          <span className={challenge.completed_at ? "challenge-completed" : challenge.published_at ? "challenge-published" : "challenge-pending"}>{challenge.completed_at ? "Completed" : challenge.published_at ? "Active" : "Pending"}</span>
+                          {challenge.publish_error && <small className="challenge-publish-error">{challenge.publish_error}</small>}
+                        </div>)}
+                  </div>
+                </>
+              : <div className="alert error">
+                  <span>Could not load challenges: {challengeSettingsError || "status unavailable"}.</span>
+                  <button className="button secondary" type="button" onClick={() => void reloadChallengeData()}>Retry</button>
+                </div>}
           </article>
         </section>}
         <footer className="page-footer"><span>FIHCOIN ECONOMY</span><span>Balances and history update from the live server economy.</span></footer>

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import logging
 import os
 from decimal import Decimal, InvalidOperation
@@ -9,12 +10,23 @@ from uuid import UUID
 
 import discord
 from discord import app_commands
-from discord.ext import commands
+from discord.ext import commands, tasks
+from sqlalchemy import func, select, update
 
 from bank_images import center_crop_bank_banner
 from balance_access import (
+    can_manage_balance_command_roles,
     has_balance_command_access,
     has_economy_test_command_access,
+)
+from challenges import (
+    award_challenge_rewards,
+    create_challenge,
+    get_challenge_channel_id,
+    list_active_challenges,
+    get_pending_challenges,
+    mark_challenge_publish_failed,
+    mark_challenge_published,
 )
 from banks import (
     BankDetails,
@@ -38,7 +50,7 @@ from banks import (
     transfer_bank_ownership,
     update_bank_profile,
 )
-from database import close_database, initialize_database
+from database import close_database, initialize_database, session_scope
 from economy import (
     get_shop_inventory,
     MAX_GIFT_AMOUNT_PER_12_HOURS,
@@ -54,7 +66,15 @@ from economy import (
     apply_admin_balance_adjustment,
     has_admin_history_access,
 )
-from models import Bank, ShopItem
+from models import (
+    AdminAuditLog,
+    Bank,
+    BankTransaction,
+    Challenge,
+    EconomyTransaction,
+    LogChannelConfig,
+    ShopItem,
+)
 
 logging.basicConfig(
     level=os.getenv("LOG_LEVEL", "INFO").upper(),
@@ -216,7 +236,7 @@ class ShopItemSelect(discord.ui.Select):
             for item in page_items
         ]
         super().__init__(
-            placeholder="Choose an item to see details",
+            placeholder="Choose an item to see private details",
             min_values=1,
             max_values=1,
             options=options,
@@ -224,7 +244,7 @@ class ShopItemSelect(discord.ui.Select):
         )
 
     async def callback(self, interaction: discord.Interaction) -> None:
-        await self.shop_view.select_item(interaction, UUID(self.values[0]))
+        await self.shop_view.show_item_details(interaction, UUID(self.values[0]))
 
 
 class ShopPageButton(discord.ui.Button):
@@ -245,22 +265,22 @@ class ShopPageButton(discord.ui.Button):
 
 
 class ShopPurchaseButton(discord.ui.Button):
-    def __init__(self, shop_view: "ShopView") -> None:
+    def __init__(self, details_view: "ShopItemDetailsView") -> None:
         super().__init__(
-            label="Buy selected item",
+            label="Purchase item",
             style=discord.ButtonStyle.success,
-            disabled=shop_view.selected_item_id is None,
+            disabled=details_view.purchase_result is not None,
         )
-        self.shop_view = shop_view
+        self.details_view = details_view
 
     async def callback(self, interaction: discord.Interaction) -> None:
-        await self.shop_view.purchase_selected(interaction)
+        await self.details_view.purchase(interaction)
 
 
-class ShopView(discord.ui.View):
-    """Private, paginated item catalog with atomic purchases."""
+class ShopView(discord.ui.LayoutView):
+    """Public, paginated Components V2 shop with private item details."""
 
-    page_size = 12
+    page_size = 5
 
     def __init__(
         self,
@@ -274,68 +294,51 @@ class ShopView(discord.ui.View):
         self.requester_id = requester_id
         self.items = items
         self.current_page = 0
-        self.selected_item_id: UUID | None = None
+        self.message: discord.WebhookMessage | None = None
         self._render()
 
     @property
     def total_pages(self) -> int:
         return max(1, (len(self.items) + self.page_size - 1) // self.page_size)
 
-    def _selected_item(self) -> ShopItem | None:
-        return next(
-            (item for item in self.items if item.id == self.selected_item_id),
-            None,
-        )
-
-    def embed(self) -> discord.Embed:
-        embed = discord.Embed(title="Fihcoin Shop", color=discord.Color.from_rgb(102, 213, 166))
-        if not self.items:
-            embed.description = "There are no items for sale right now."
-            return embed
-
-        start = self.current_page * self.page_size
-        page_items = self.items[start : start + self.page_size]
-        listing = []
-        for item in page_items:
-            stock = "Unlimited" if item.stock is None else f"{item.stock:,} available"
-            listing.append(
-                f"{item.emoji} **{discord.utils.escape_markdown(item.name)}** — "
-                f"{item.price:,.2f} {FIHCOIN} · {stock}"
-            )
-        embed.description = "\n".join(listing)
-        selected = self._selected_item()
-        if selected is not None:
-            stock = "Unlimited" if selected.stock is None else f"{selected.stock:,} available"
-            details = discord.utils.escape_markdown(selected.description) or "No description."
-            if len(details) > 800:
-                details = details[:797] + "..."
-            role_reward = (
-                "\n**Discord role reward:** Included"
-                if selected.discord_role_id is not None
-                else ""
-            )
-            embed.add_field(
-                name=f"{selected.emoji} {discord.utils.escape_markdown(selected.name)}",
-                value=(
-                    f"{details}\n\n**Price:** {selected.price:,.2f} {FIHCOIN}\n"
-                    f"**Stock:** {stock}{role_reward}"
-                ),
-                inline=False,
-            )
-        embed.set_footer(text=f"Page {self.current_page + 1} of {self.total_pages} • Select an item to buy")
-        return embed
-
     def _render(self) -> None:
         self.clear_items()
-        if self.items:
-            self.add_item(ShopItemSelect(self))
+        start = self.current_page * self.page_size
+        page_items = self.items[start : start + self.page_size]
+        if page_items:
+            listing = "\n".join(
+                f"{item.emoji} **{discord.utils.escape_markdown(item.name)}** — "
+                f"{item.price:,.2f} {FIHCOIN} · "
+                f"{'Unlimited stock' if item.stock is None else f'{item.stock:,} available'}"
+                for item in page_items
+            )
+        else:
+            listing = "No shop items are currently configured."
+
         self.add_item(
-            ShopPageButton(self, -1),
+            discord.ui.Container(
+                discord.ui.TextDisplay("## 🛒 Fihcoin Shop"),
+                discord.ui.TextDisplay(
+                    f"<@{self.requester_id}>, spend your Fihcoins below. "
+                    "Only you can use these buttons."
+                ),
+                discord.ui.Separator(),
+                discord.ui.TextDisplay(
+                    f"**Page {self.current_page + 1} of {self.total_pages}** · "
+                    f"{len(self.items):,} item(s) available"
+                ),
+                discord.ui.TextDisplay(listing),
+                discord.ui.Separator(),
+                discord.ui.TextDisplay("Fihcoin • Shop"),
+            )
         )
-        self.add_item(ShopPurchaseButton(self))
         self.add_item(
-            ShopPageButton(self, 1),
+            discord.ui.ActionRow(
+                ShopPageButton(self, -1),
+                ShopPageButton(self, 1),
+            )
         )
+        self.add_item(discord.ui.ActionRow(ShopItemSelect(self)))
 
     async def _check_requester(self, interaction: discord.Interaction) -> bool:
         if interaction.user.id == self.requester_id:
@@ -346,7 +349,7 @@ class ShopView(discord.ui.View):
         )
         return False
 
-    async def select_item(
+    async def show_item_details(
         self,
         interaction: discord.Interaction,
         item_id: UUID,
@@ -359,11 +362,16 @@ class ShopView(discord.ui.View):
                 ephemeral=True,
             )
             return
-        self.selected_item_id = item_id
-        self._render()
-        await interaction.response.edit_message(
-            embed=self.embed(),
-            view=self,
+        item = next((item for item in self.items if item.id == item_id), None)
+        if item is None:
+            await interaction.response.send_message(
+                "That item is no longer listed. Reopen `/shop` to refresh.",
+                ephemeral=True,
+            )
+            return
+        await interaction.response.send_message(
+            view=ShopItemDetailsView(shop_view=self, item=item),
+            ephemeral=True,
             allowed_mentions=discord.AllowedMentions.none(),
         )
 
@@ -375,30 +383,36 @@ class ShopView(discord.ui.View):
         if not await self._check_requester(interaction):
             return
         self.current_page = max(0, min(self.current_page + direction, self.total_pages - 1))
-        self.selected_item_id = None
         self._render()
         await interaction.response.edit_message(
-            embed=self.embed(),
             view=self,
             allowed_mentions=discord.AllowedMentions.none(),
         )
 
-    async def purchase_selected(self, interaction: discord.Interaction) -> None:
-        if not await self._check_requester(interaction):
-            return
-        item = self._selected_item()
-        if item is None:
-            await interaction.response.send_message(
-                "Choose an item before purchasing.",
-                ephemeral=True,
-            )
-            return
+    async def refresh_after_purchase(self) -> None:
+        try:
+            self.items = await list_active_shop_items(self.guild_id)
+            self.current_page = min(self.current_page, self.total_pages - 1)
+            self._render()
+            if self.message is not None:
+                await self.message.edit(
+                    view=self,
+                    allowed_mentions=discord.AllowedMentions.none(),
+                )
+        except Exception:
+            logger.exception("Could not refresh the shop view after purchase.")
+
+    async def purchase_item(
+        self,
+        interaction: discord.Interaction,
+        item: ShopItem,
+    ) -> str | None:
         if interaction.guild is None or not isinstance(interaction.user, discord.Member):
             await interaction.response.send_message(
                 "Shop purchases are only available to server members.",
                 ephemeral=True,
             )
-            return
+            return None
 
         role = None
         if item.discord_role_id is not None:
@@ -419,9 +433,9 @@ class ShopView(discord.ui.View):
                     "Please contact the shop manager.",
                     ephemeral=True,
                 )
-                return
+                return None
 
-        await interaction.response.defer()
+        await interaction.response.defer(ephemeral=True, thinking=True)
         try:
             purchase = await purchase_shop_item(
                 self.guild_id,
@@ -432,7 +446,7 @@ class ShopView(discord.ui.View):
             )
         except ValueError as error:
             await interaction.followup.send(str(error), ephemeral=True)
-            return
+            return None
         except Exception:
             logger.exception(
                 "Failed to purchase shop item %s for user %s in guild %s",
@@ -444,7 +458,7 @@ class ShopView(discord.ui.View):
                 "I couldn't complete that purchase. No balance change was applied.",
                 ephemeral=True,
             )
-            return
+            return None
 
         role_result = ""
         if role is not None:
@@ -496,27 +510,102 @@ class ShopView(discord.ui.View):
                         "not be recorded."
                     )
 
-        try:
-            self.items = await list_active_shop_items(self.guild_id)
-            self.current_page = min(self.current_page, self.total_pages - 1)
-            self.selected_item_id = None
-            self._render()
-            await interaction.edit_original_response(
-                embed=self.embed(),
-                view=self,
-                allowed_mentions=discord.AllowedMentions.none(),
-            )
-        except Exception:
-            logger.exception("Could not refresh the shop view after purchase.")
-
-        await interaction.followup.send(
+        await self.refresh_after_purchase()
+        return (
             f"Purchased {purchase.item_emoji} **{discord.utils.escape_markdown(purchase.item_name)}** "
             f"for **{purchase.price_paid:,.2f} {FIHCOIN}**. "
             f"Your wallet now has **{purchase.wallet_balance:,.2f} {FIHCOIN}**."
-            f"{role_result}",
-            ephemeral=True,
-            allowed_mentions=discord.AllowedMentions.none(),
+            f"{role_result}\n**Receipt:** `{purchase.inventory_item_id}`"
         )
+
+
+class ShopItemDetailsView(discord.ui.LayoutView):
+    """Private Components V2 item details and purchase controls."""
+
+    def __init__(self, *, shop_view: ShopView, item: ShopItem) -> None:
+        super().__init__(timeout=900)
+        self.shop_view = shop_view
+        self.item = item
+        self.purchase_result: str | None = None
+        self._render()
+
+    def _render(self) -> None:
+        self.clear_items()
+        item = self.item
+        description = discord.utils.escape_markdown(item.description) or "No description."
+        role_reward = (
+            f"\n**Role reward:** <@&{item.discord_role_id}> (granted after purchase)"
+            if item.discord_role_id is not None
+            else "\n**Role reward:** None"
+        )
+        stock = "Unlimited" if item.stock is None else f"{item.stock:,} available"
+        image_url = _shop_item_image_url(item)
+        contents = [
+            discord.ui.TextDisplay(
+                f"## {item.emoji} {discord.utils.escape_markdown(item.name)}"
+            ),
+        ]
+        if image_url:
+            contents.extend(
+                [
+                    discord.ui.MediaGallery(
+                        discord.MediaGalleryItem(
+                            media=image_url,
+                            description=f"{item.name} item image",
+                        )
+                    ),
+                    discord.ui.Separator(),
+                ]
+            )
+        contents.extend(
+            [
+                discord.ui.TextDisplay(description),
+                discord.ui.Separator(),
+                discord.ui.TextDisplay(
+                    f"**Price:** {item.price:,.2f} {FIHCOIN}\n"
+                    f"**Stock:** {stock}{role_reward}"
+                ),
+            ]
+        )
+        if self.purchase_result is not None:
+            contents.extend(
+                [
+                    discord.ui.Separator(),
+                    discord.ui.TextDisplay(self.purchase_result),
+                ]
+            )
+        contents.extend(
+            [
+                discord.ui.Separator(),
+                discord.ui.TextDisplay("Only you can see this • Fihcoin Shop"),
+            ]
+        )
+        self.add_item(discord.ui.Container(*contents))
+        self.add_item(
+            discord.ui.ActionRow(
+                ShopPurchaseButton(self),
+            )
+        )
+
+    async def purchase(self, interaction: discord.Interaction) -> None:
+        if interaction.user.id != self.shop_view.requester_id:
+            await interaction.response.send_message(
+                "Only the person who opened these details can purchase this item.",
+                ephemeral=True,
+            )
+            return
+        result = await self.shop_view.purchase_item(interaction, self.item)
+        if result is None:
+            return
+        self.purchase_result = result
+        self._render()
+        try:
+            await interaction.edit_original_response(
+                view=self,
+                allowed_mentions=discord.AllowedMentions.none(),
+            )
+        except discord.HTTPException:
+            logger.exception("Could not update private shop details after purchase.")
 
 
 class LeaderboardPageButton(discord.ui.Button):
@@ -904,6 +993,8 @@ class FihcoinBot(commands.Bot):
     async def setup_hook(self) -> None:
         await initialize_database()
         logger.info("PostgreSQL is ready.")
+        dispatch_economy_logs.start()
+        dispatch_challenges.start()
         pending_requests = await pending_bank_request_ids()
         for request_id in pending_requests:
             self.add_view(BankRequestView(request_id))
@@ -920,6 +1011,8 @@ class FihcoinBot(commands.Bot):
             logger.info("Synced %s global application commands", len(synced))
 
     async def close(self) -> None:
+        dispatch_economy_logs.cancel()
+        dispatch_challenges.cancel()
         try:
             await close_database()
         finally:
@@ -927,6 +1020,489 @@ class FihcoinBot(commands.Bot):
 
 
 bot = FihcoinBot()
+
+
+def _economy_log_content(record: EconomyTransaction | BankTransaction | AdminAuditLog) -> str:
+    if isinstance(record, EconomyTransaction):
+        entry = record
+        lines = [
+            f"**Economy transaction:** `{entry.transaction_type}`",
+            f"Actor: <@{entry.actor_discord_id}>" if entry.actor_discord_id else "Actor: unknown",
+            f"Amount: `{entry.amount:,.2f} {FIHCOIN}`",
+        ]
+        if entry.sender_discord_id:
+            lines.append(f"From: <@{entry.sender_discord_id}>")
+        if entry.recipient_discord_id:
+            lines.append(f"To: <@{entry.recipient_discord_id}>")
+        if entry.fee:
+            lines.append(f"Fee: `{entry.fee:,.2f} {FIHCOIN}`")
+        if entry.note:
+            lines.append(f"Note: {discord.utils.escape_markdown(entry.note)}")
+    elif isinstance(record, BankTransaction):
+        entry = record
+        lines = [
+            f"**Shared bank activity:** `{entry.action}`",
+            f"Actor: <@{entry.actor_discord_id}>",
+            f"Bank: `{entry.bank_id}`",
+            f"Amount: `{entry.amount:,.2f} {FIHCOIN}`",
+            f"Vault balance: `{entry.balance_after:,.2f} {FIHCOIN}`",
+        ]
+        if entry.note:
+            lines.append(f"Note: {discord.utils.escape_markdown(entry.note)}")
+    else:
+        entry = record
+        lines = [
+            f"**Admin action:** `{entry.action}`",
+            f"Actor: <@{entry.actor_discord_id}>" if entry.actor_discord_id else "Actor: unknown",
+        ]
+        if entry.target_type or entry.target_id:
+            lines.append(
+                f"Target: `{discord.utils.escape_markdown(entry.target_type or 'record')}` "
+                f"`{discord.utils.escape_markdown(entry.target_id or '')}`"
+            )
+        if entry.details:
+            details = json.dumps(entry.details, sort_keys=True, default=str)
+            lines.append(f"Details: `{discord.utils.escape_markdown(details)}`")
+    return "\n".join(lines)[:1800]
+
+
+async def _pending_economy_log_rows(
+    guild_id: int,
+    model: type[EconomyTransaction] | type[BankTransaction] | type[AdminAuditLog],
+) -> list[EconomyTransaction | BankTransaction | AdminAuditLog]:
+    async with session_scope() as session:
+        rows = await session.scalars(
+            select(model)
+            .where(model.guild_id == guild_id, model.logged_at.is_(None))
+            .order_by(model.created_at, model.id)
+            .limit(25)
+        )
+        return list(rows.all())
+
+
+async def _mark_economy_log_delivered(
+    model: type[EconomyTransaction] | type[BankTransaction] | type[AdminAuditLog],
+    record_id: UUID,
+) -> None:
+    async with session_scope() as session:
+        await session.execute(
+            update(model)
+            .where(model.id == record_id, model.logged_at.is_(None))
+            .values(logged_at=func.now())
+        )
+        await session.commit()
+
+
+async def _send_economy_log(
+    channel: discord.TextChannel,
+    content: str,
+    delivery_method: str,
+    webhook: discord.Webhook | None,
+) -> None:
+    allowed_mentions = discord.AllowedMentions.none()
+    if delivery_method == "webhook":
+        if webhook is None:
+            raise RuntimeError("Webhook logging is enabled without a configured webhook.")
+        await webhook.send(
+            content,
+            username="Fihcoin Economy Logs",
+            allowed_mentions=allowed_mentions,
+            wait=True,
+        )
+        return
+    await channel.send(content, allowed_mentions=allowed_mentions)
+
+
+async def _resolve_economy_log_webhook(
+    channel: discord.TextChannel,
+    webhook_id: int | None,
+) -> discord.Webhook:
+    webhooks = await channel.webhooks()
+    webhook = next((entry for entry in webhooks if entry.id == webhook_id), None)
+    if webhook is None:
+        webhook = next(
+            (
+                entry
+                for entry in webhooks
+                if entry.name == "Fihcoin Economy Logs"
+                and entry.user is not None
+                and bot.user is not None
+                and entry.user.id == bot.user.id
+            ),
+            None,
+        )
+    if webhook is None:
+        webhook = await channel.create_webhook(name="Fihcoin Economy Logs")
+    return webhook
+
+
+async def _save_economy_log_webhook_id(guild_id: int, webhook_id: int) -> None:
+    async with session_scope() as session:
+        await session.execute(
+            update(LogChannelConfig)
+            .where(
+                LogChannelConfig.guild_id == guild_id,
+                LogChannelConfig.event_type == "economy",
+                LogChannelConfig.enabled.is_(True),
+            )
+            .values(webhook_id=webhook_id)
+        )
+        await session.commit()
+
+
+@tasks.loop(seconds=10)
+async def dispatch_economy_logs() -> None:
+    try:
+        async with session_scope() as session:
+            configs = await session.scalars(
+                select(LogChannelConfig).where(
+                    LogChannelConfig.event_type == "economy",
+                    LogChannelConfig.enabled.is_(True),
+                    LogChannelConfig.channel_id.is_not(None),
+                )
+            )
+            active_configs = list(configs.all())
+    except Exception:
+        logger.exception("Could not load economy logging settings.")
+        return
+
+    log_sources = (
+        ("transaction", EconomyTransaction),
+        ("bank_transaction", BankTransaction),
+        ("admin_action", AdminAuditLog),
+    )
+    for config in active_configs:
+        try:
+            if config.channel_id is None:
+                continue
+            channel = bot.get_channel(config.channel_id)
+            if channel is None:
+                channel = await bot.fetch_channel(config.channel_id)
+            if not isinstance(channel, discord.TextChannel):
+                raise RuntimeError("The configured economy logging destination is not a text channel.")
+            webhook = None
+            if config.delivery_method == "webhook":
+                webhook = await _resolve_economy_log_webhook(channel, config.webhook_id)
+                if webhook.id != config.webhook_id:
+                    await _save_economy_log_webhook_id(config.guild_id, webhook.id)
+            failed = False
+            for event_type, model in log_sources:
+                records = await _pending_economy_log_rows(config.guild_id, model)
+                for record in records:
+                    try:
+                        await _send_economy_log(
+                            channel,
+                            _economy_log_content(record),
+                            config.delivery_method,
+                            webhook,
+                        )
+                        await _mark_economy_log_delivered(model, record.id)
+                    except Exception:
+                        logger.exception(
+                            "Could not deliver %s log %s for guild %s",
+                            event_type,
+                            record.id,
+                            config.guild_id,
+                        )
+                        failed = True
+                        break
+                if failed:
+                    break
+        except Exception:
+            logger.exception(
+                "Could not dispatch economy logs for guild %s",
+                config.guild_id,
+            )
+
+
+@dispatch_economy_logs.before_loop
+async def before_dispatch_economy_logs() -> None:
+    await bot.wait_until_ready()
+
+
+def _challenge_banner_url(challenge: Challenge) -> Optional[str]:
+    if challenge.banner_content_type is None:
+        return None
+    api_url = os.getenv("DASHBOARD_API_URL", "").strip().rstrip("/")
+    if not api_url:
+        logger.warning(
+            "DASHBOARD_API_URL is not configured; cannot display challenge banner %s.",
+            challenge.id,
+        )
+        return None
+    return f"{api_url}/api/challenges/{challenge.id}/banner"
+
+
+class ChallengeCardView(discord.ui.LayoutView):
+    """Public Components V2 announcement for an in-game challenge."""
+
+    def __init__(self, challenge: Challenge) -> None:
+        super().__init__(timeout=None)
+        contents: list[discord.ui.Item] = [
+            discord.ui.TextDisplay(
+                f"## 🎯 {discord.utils.escape_markdown(challenge.title)}"
+            )
+        ]
+        banner_url = _challenge_banner_url(challenge)
+        if banner_url:
+            contents.extend(
+                [
+                    discord.ui.MediaGallery(
+                        discord.MediaGalleryItem(
+                            media=banner_url,
+                            description=f"{challenge.title} challenge banner",
+                        )
+                    ),
+                    discord.ui.Separator(),
+                ]
+            )
+        contents.append(
+            discord.ui.TextDisplay(
+                f"**In-game location:** {discord.utils.escape_markdown(challenge.location)}"
+            )
+        )
+        if challenge.description:
+            contents.extend(
+                [
+                    discord.ui.Separator(),
+                    discord.ui.TextDisplay(
+                        discord.utils.escape_markdown(challenge.description)
+                    ),
+                ]
+            )
+        contents.extend(
+            [
+                discord.ui.Separator(),
+                discord.ui.TextDisplay(f"Created by <@{challenge.created_by}>"),
+            ]
+        )
+        self.add_item(
+            discord.ui.Container(
+                *contents,
+                accent_colour=0x78E5BE,
+            )
+        )
+
+
+class ChallengeRewardView(discord.ui.View):
+    def __init__(
+        self,
+        *,
+        owner_id: int,
+        guild_id: int,
+        challenge_id: UUID,
+        winner_price: Optional[Decimal],
+        participants_price: Optional[Decimal],
+    ) -> None:
+        super().__init__(timeout=900)
+        self.owner_id = owner_id
+        self.guild_id = guild_id
+        self.challenge_id = challenge_id
+        self.winner_price = winner_price
+        self.participants_price = participants_price
+        self.winners: list[int] = []
+        self.participants: list[int] = []
+
+        self.winner_select = discord.ui.UserSelect(
+            placeholder="Select winners",
+            min_values=1,
+            max_values=25,
+            disabled=winner_price is None,
+        )
+        self.winner_select.callback = self._select_winners
+        self.add_item(self.winner_select)
+
+        self.participant_select = discord.ui.UserSelect(
+            placeholder="Select participants",
+            min_values=1,
+            max_values=25,
+            disabled=participants_price is None,
+        )
+        self.participant_select.callback = self._select_participants
+        self.add_item(self.participant_select)
+
+        self.award_button = discord.ui.Button(
+            label="Award rewards and complete challenge",
+            style=discord.ButtonStyle.success,
+        )
+        self.award_button.callback = self._award_rewards
+        self.add_item(self.award_button)
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if (
+            interaction.user.id != self.owner_id
+            or interaction.guild_id != self.guild_id
+            or not can_manage_balance_command_roles(interaction.user.id)
+        ):
+            await interaction.response.send_message(
+                "Only the manager who started this payout can use these controls.",
+                ephemeral=True,
+            )
+            return False
+        return True
+
+    async def _select_winners(self, interaction: discord.Interaction) -> None:
+        self.winners = list(
+            dict.fromkeys(
+                [*self.winners, *(member.id for member in self.winner_select.values)]
+            )
+        )
+        self.winner_select.placeholder = (
+            f"Select winners ({len(self.winners)} selected)"
+        )
+        await interaction.response.edit_message(view=self)
+
+    async def _select_participants(self, interaction: discord.Interaction) -> None:
+        self.participants = list(
+            dict.fromkeys(
+                [
+                    *self.participants,
+                    *(member.id for member in self.participant_select.values),
+                ]
+            )
+        )
+        self.participant_select.placeholder = (
+            f"Select participants ({len(self.participants)} selected)"
+        )
+        await interaction.response.edit_message(view=self)
+
+    async def _award_rewards(self, interaction: discord.Interaction) -> None:
+        if not self.winners and not self.participants:
+            await interaction.response.send_message(
+                "Select at least one winner or participant first.",
+                ephemeral=True,
+            )
+            return
+        if self.winner_price is not None and not self.winners:
+            await interaction.response.send_message(
+                "Select at least one winner, or rerun without winner-price.",
+                ephemeral=True,
+            )
+            return
+        if self.participants_price is not None and not self.participants:
+            await interaction.response.send_message(
+                "Select at least one participant, or rerun without participants-price.",
+                ephemeral=True,
+            )
+            return
+
+        self.award_button.disabled = True
+        await interaction.response.edit_message(
+            content="Processing challenge rewards…",
+            view=self,
+        )
+        try:
+            title, winner_count, participant_count = await award_challenge_rewards(
+                guild_id=self.guild_id,
+                challenge_id=self.challenge_id,
+                actor_discord_id=self.owner_id,
+                winners=self.winners,
+                participants=self.participants,
+                winner_price=self.winner_price,
+                participants_price=self.participants_price,
+            )
+        except ValueError as error:
+            self.award_button.disabled = False
+            await interaction.edit_original_response(
+                content=str(error),
+                view=self,
+                allowed_mentions=discord.AllowedMentions.none(),
+            )
+            return
+        except Exception:
+            logger.exception(
+                "Failed to award challenge %s in guild %s",
+                self.challenge_id,
+                self.guild_id,
+            )
+            self.award_button.disabled = False
+            await interaction.edit_original_response(
+                content="I couldn't complete these rewards. No balance changes were applied.",
+                view=self,
+            )
+            return
+
+        details = []
+        if winner_count:
+            details.append(
+                f"{winner_count} winner(s) × {self.winner_price:,.2f} {FIHCOIN}"
+            )
+        if participant_count:
+            details.append(
+                f"{participant_count} participant(s) × "
+                f"{self.participants_price:,.2f} {FIHCOIN}"
+            )
+        await interaction.edit_original_response(
+            content=(
+                f"Completed **{discord.utils.escape_markdown(title)}** and awarded "
+                + " and ".join(details)
+                + "."
+            ),
+            view=None,
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
+        self.stop()
+
+
+async def _publish_challenge(challenge: Challenge) -> None:
+    channel_id = await get_challenge_channel_id(challenge.guild_id)
+    if channel_id is None:
+        await mark_challenge_publish_failed(
+            challenge.id,
+            "Choose a challenge channel in Access control.",
+        )
+        return
+    channel = bot.get_channel(channel_id)
+    if channel is None:
+        channel = await bot.fetch_channel(channel_id)
+    if not isinstance(channel, discord.TextChannel) or channel.guild.id != challenge.guild_id:
+        raise RuntimeError("The configured challenge destination is not a text channel in this server.")
+    message = await channel.send(
+        view=ChallengeCardView(challenge),
+        allowed_mentions=discord.AllowedMentions.none(),
+    )
+    published = await mark_challenge_published(
+        challenge.id,
+        channel_id=channel.id,
+        message_id=message.id,
+    )
+    if not published:
+        logger.warning(
+            "Challenge %s was sent but its published state could not be updated.",
+            challenge.id,
+        )
+
+
+@tasks.loop(seconds=10)
+async def dispatch_challenges() -> None:
+    try:
+        challenges = await get_pending_challenges(limit=10)
+    except Exception:
+        logger.exception("Could not load challenges waiting for publication.")
+        return
+    for challenge in challenges:
+        try:
+            await _publish_challenge(challenge)
+        except Exception as error:
+            logger.warning(
+                "Could not publish challenge %s: %s",
+                challenge.id,
+                error,
+            )
+            try:
+                await mark_challenge_publish_failed(challenge.id, str(error))
+            except Exception:
+                logger.exception(
+                    "Could not record the publish failure for challenge %s.",
+                    challenge.id,
+                )
+
+
+@dispatch_challenges.before_loop
+async def before_dispatch_challenges() -> None:
+    await bot.wait_until_ready()
+
+
 bank_group = app_commands.Group(
     name="bank",
     description="Create and manage server banks.",
@@ -1035,6 +1611,19 @@ def _bank_profile_image_url(
     return f"{api_url}/api/banks/{bank.id}/images/{image_type}"
 
 
+def _shop_item_image_url(item: ShopItem) -> Optional[str]:
+    if getattr(item, "image_content_type", None) is None:
+        return None
+    api_url = os.getenv("DASHBOARD_API_URL", "").strip().rstrip("/")
+    if not api_url:
+        logger.warning(
+            "DASHBOARD_API_URL is not configured; cannot display the image for shop item %s.",
+            item.id,
+        )
+        return None
+    return f"{api_url}/api/shop/items/{item.id}/image"
+
+
 async def _notify_bank_requester(outcome: BankRequestOutcome) -> None:
     if outcome.status == "approved":
         status = "approved"
@@ -1105,6 +1694,25 @@ async def _bank_image_file(
     if len(data) > BANK_IMAGE_MAX_BYTES:
         raise BankError("The cropped bank banner must be 8 MB or smaller.")
     return discord.File(BytesIO(data), filename=filename)
+
+
+async def _read_challenge_banner(
+    attachment: Optional[discord.Attachment],
+) -> tuple[Optional[bytes], Optional[str]]:
+    if attachment is None:
+        return None, None
+    content_type = (attachment.content_type or "").lower()
+    if content_type not in BANK_IMAGE_TYPES:
+        raise ValueError("Challenge banners must be PNG, JPEG, GIF, or WebP images.")
+    if attachment.size > BANK_IMAGE_MAX_BYTES:
+        raise ValueError("Challenge banners must be 8 MB or smaller.")
+    try:
+        data = center_crop_bank_banner(await attachment.read(), content_type)
+    except ValueError as error:
+        raise ValueError(str(error).replace("Bank banner", "Challenge banner")) from error
+    if len(data) > BANK_IMAGE_MAX_BYTES:
+        raise ValueError("The cropped challenge banner must be 8 MB or smaller.")
+    return data, content_type
 
 
 async def _delete_profile_message(message: discord.Message, context: str) -> bool:
@@ -2323,7 +2931,7 @@ async def shop(interaction: discord.Interaction) -> None:
         return
     if not await _ensure_economy_command_access(interaction):
         return
-    await interaction.response.defer(ephemeral=True, thinking=True)
+    await interaction.response.defer(thinking=True)
     try:
         items = await list_active_shop_items(interaction.guild.id)
     except Exception:
@@ -2339,10 +2947,231 @@ async def shop(interaction: discord.Interaction) -> None:
         requester_id=interaction.user.id,
         items=items,
     )
-    await interaction.followup.send(
-        embed=view.embed(),
+    view.message = await interaction.followup.send(
         view=view,
+        wait=True,
+        allowed_mentions=discord.AllowedMentions.none(),
+    )
+
+
+@bot.tree.command(
+    name="challenge",
+    description="Post an in-game challenge to the configured challenge channel.",
+)
+@app_commands.guild_only()
+@app_commands.describe(
+    title="Challenge title.",
+    location="Where players can find the challenge in-game.",
+    description="Optional challenge details.",
+    banner="Optional image banner, center-cropped to 21:9.",
+)
+async def create_challenge_command(
+    interaction: discord.Interaction,
+    title: app_commands.Range[str, 1, 100],
+    location: app_commands.Range[str, 1, 150],
+    description: Optional[app_commands.Range[str, 1, 1000]] = None,
+    banner: Optional[discord.Attachment] = None,
+) -> None:
+    if interaction.guild is None:
+        await interaction.response.send_message(
+            "Challenges can only be created in a server.",
+            ephemeral=True,
+        )
+        return
+    if not can_manage_balance_command_roles(interaction.user.id):
+        await interaction.response.send_message(
+            "Only the designated Access control manager can create challenges.",
+            ephemeral=True,
+        )
+        return
+
+    await interaction.response.defer(ephemeral=True, thinking=True)
+    try:
+        channel_id = await get_challenge_channel_id(interaction.guild.id)
+        if channel_id is None:
+            await interaction.followup.send(
+                "Configure a challenge channel in dashboard Access control first.",
+                ephemeral=True,
+            )
+            return
+        banner_data, banner_content_type = await _read_challenge_banner(banner)
+        normalized_title = " ".join(title.split())
+        normalized_location = " ".join(location.split())
+        if not normalized_title or not normalized_location:
+            raise ValueError("Challenge title and in-game location cannot be blank.")
+        challenge = await create_challenge(
+            guild_id=interaction.guild.id,
+            created_by=interaction.user.id,
+            title=normalized_title,
+            location=normalized_location,
+            description=description.strip() if description and description.strip() else None,
+            banner_data=banner_data,
+            banner_content_type=banner_content_type,
+        )
+    except ValueError as error:
+        await interaction.followup.send(str(error), ephemeral=True)
+        return
+    except Exception:
+        logger.exception(
+            "Could not create challenge for user %s in guild %s",
+            interaction.user.id,
+            interaction.guild.id,
+        )
+        await interaction.followup.send(
+            "I couldn't queue that challenge. Please try again.",
+            ephemeral=True,
+        )
+        return
+
+    await interaction.followup.send(
+        f"Queued **{discord.utils.escape_markdown(normalized_title)}** for <#{channel_id}>. "
+        "It will be published shortly.",
         ephemeral=True,
+        allowed_mentions=discord.AllowedMentions.none(),
+    )
+
+
+async def _active_challenge_autocomplete(
+    interaction: discord.Interaction,
+    current: str,
+) -> list[app_commands.Choice[str]]:
+    if (
+        interaction.guild is None
+        or not can_manage_balance_command_roles(interaction.user.id)
+    ):
+        return []
+    try:
+        challenges = await list_active_challenges(interaction.guild.id)
+    except Exception:
+        logger.exception(
+            "Failed to load active challenges for guild %s",
+            interaction.guild.id,
+        )
+        return []
+
+    query = current.casefold().strip()
+    return [
+        app_commands.Choice(
+            name=f"{challenge.title[:70]} · {str(challenge.id)[:8]}",
+            value=str(challenge.id),
+        )
+        for challenge in challenges
+        if not query or query in challenge.title.casefold()
+    ][:25]
+
+
+@bot.tree.command(
+    name="edit-challenge",
+    description="Award Fihcoin to challenge winners and/or participants.",
+)
+@app_commands.guild_only()
+@app_commands.rename(
+    winner_price="winner-price",
+    participants_price="participants-price",
+)
+@app_commands.describe(
+    challenge="Choose a published challenge that has not been rewarded.",
+    winner_price="Optional Fihcoin amount per winner (up to two decimals).",
+    participants_price="Optional Fihcoin amount per participant (up to two decimals).",
+)
+@app_commands.autocomplete(challenge=_active_challenge_autocomplete)
+async def edit_challenge_command(
+    interaction: discord.Interaction,
+    challenge: str,
+    winner_price: Optional[str] = None,
+    participants_price: Optional[str] = None,
+) -> None:
+    if interaction.guild is None:
+        await interaction.response.send_message(
+            "Challenge rewards can only be managed in a server.",
+            ephemeral=True,
+        )
+        return
+    if not can_manage_balance_command_roles(interaction.user.id):
+        await interaction.response.send_message(
+            "Only the designated Access control manager can award challenge rewards.",
+            ephemeral=True,
+        )
+        return
+    if winner_price is None and participants_price is None:
+        await interaction.response.send_message(
+            "Enter a winner price, a participant price, or both.",
+            ephemeral=True,
+        )
+        return
+
+    try:
+        winner_amount = (
+            _parse_admin_adjustment_amount(winner_price)
+            if winner_price is not None
+            else None
+        )
+        participants_amount = (
+            _parse_admin_adjustment_amount(participants_price)
+            if participants_price is not None
+            else None
+        )
+    except ValueError as error:
+        await interaction.response.send_message(str(error), ephemeral=True)
+        return
+    try:
+        challenge_id = UUID(challenge)
+    except ValueError:
+        await interaction.response.send_message(
+            "Choose a challenge from the active challenge list.",
+            ephemeral=True,
+        )
+        return
+
+    await interaction.response.defer(ephemeral=True, thinking=True)
+    try:
+        active_challenges = await list_active_challenges(interaction.guild.id)
+        selected_challenge = next(
+            (
+                item
+                for item in active_challenges
+                if item.id == challenge_id
+            ),
+            None,
+        )
+        if selected_challenge is None:
+            await interaction.followup.send(
+                "That challenge is no longer active. Choose another from the list.",
+                ephemeral=True,
+            )
+            return
+    except Exception:
+        logger.exception(
+            "Failed to validate challenge %s for guild %s",
+            challenge_id,
+            interaction.guild.id,
+        )
+        await interaction.followup.send(
+            "I couldn't load active challenges. Please try again.",
+            ephemeral=True,
+        )
+        return
+
+    view = ChallengeRewardView(
+        owner_id=interaction.user.id,
+        guild_id=interaction.guild.id,
+        challenge_id=challenge_id,
+        winner_price=winner_amount,
+        participants_price=participants_amount,
+    )
+    price_details = []
+    if winner_amount is not None:
+        price_details.append(f"winner: {winner_amount:,.2f} {FIHCOIN}")
+    if participants_amount is not None:
+        price_details.append(
+            f"participant: {participants_amount:,.2f} {FIHCOIN}"
+        )
+    view.message = await interaction.followup.send(
+        f"Select recipients for **{discord.utils.escape_markdown(selected_challenge.title)}** "
+        f"({'; '.join(price_details)}). Select up to 25 at a time; repeat to add more. "
+        "The challenge closes after rewards are awarded.",
+        view=view,
+        wait=True,
         allowed_mentions=discord.AllowedMentions.none(),
     )
 
@@ -2386,7 +3215,16 @@ async def inventory(interaction: discord.Interaction) -> None:
     else:
         lines = []
         for item in items:
-            if item.role_fulfillment_status == "applied":
+            if item.is_removed:
+                fulfillment = (
+                    "Removed by an administrator · "
+                    f"{'refund issued' if item.removal_refunded else 'no refund'}"
+                )
+                if item.role_revocation_status == "failed":
+                    fulfillment += " · Discord role removal failed"
+                elif item.role_revocation_status == "revoked":
+                    fulfillment += " · Discord role revoked"
+            elif item.role_fulfillment_status == "applied":
                 fulfillment = "Role granted"
             elif item.role_fulfillment_status == "pending":
                 fulfillment = "Role grant pending"
@@ -2398,6 +3236,7 @@ async def inventory(interaction: discord.Interaction) -> None:
             lines.append(
                 f"{item.item_emoji} **{discord.utils.escape_markdown(item.item_name)}** — "
                 f"{item.price_paid:,.2f} {FIHCOIN}\n"
+                f"Receipt `{item.id}`\n"
                 f"{fulfillment} · Purchased <t:{timestamp}:R>"
             )
         embed.description = "\n\n".join(lines)
