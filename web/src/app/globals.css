@@ -124,10 +124,10 @@ button { color: inherit; }
 .bank-management > .muted { margin: 12px 0; font-size: 11px; }
 .bank-form { display: grid; gap: 12px; }
 .bank-form label, .bank-disband-form label { display: grid; gap: 6px; color: #b4c2bf; font-size: 10px; }
-.bank-form input, .bank-form textarea, .bank-disband-form input, .bank-switch-form select { width: 100%; min-height: 38px; border: 1px solid #344b43; border-radius: 7px; outline: 0; padding: 9px 10px; color: var(--ink); background: #0e1916; font: 11px var(--body); }
+.bank-form input, .bank-form textarea, .bank-form select, .bank-disband-form input, .bank-switch-form select { width: 100%; min-height: 38px; border: 1px solid #344b43; border-radius: 7px; outline: 0; padding: 9px 10px; color: var(--ink); background: #0e1916; font: 11px var(--body); }
 .bank-form textarea { min-height: 78px; resize: vertical; }
 .bank-form input[type="file"] { padding: 8px; }
-.bank-form input:focus, .bank-form textarea:focus, .bank-disband-form input:focus, .bank-switch-form select:focus { border-color: var(--mint); }
+.bank-form input:focus, .bank-form textarea:focus, .bank-form select:focus, .bank-disband-form input:focus, .bank-switch-form select:focus { border-color: var(--mint); }
 .bank-form .form-grid { align-items: start; }
 .bank-form .form-grid label { min-width: 0; }
 .bank-form .form-actions { margin-top: 2px; }
@@ -219,7 +219,31 @@ td:first-child { display: flex; align-items: center; gap: 9px; text-transform: c
 .economy-test-toggle span { display: grid; gap: 4px; }
 .economy-test-toggle strong { font-size: 11px; }
 .economy-test-toggle small { color: var(--soft); font-size: 10px; }
+.challenge-channel-form { margin-top: 14px; border-bottom: 1px solid var(--line); padding-bottom: 15px; }
+.challenge-create-form { margin-top: 15px; }
+.challenge-banner-preview { width: 100%; max-width: 520px; overflow: hidden; border: 1px solid var(--line); border-radius: 9px; }
+.challenge-banner-preview img { display: block; width: 100%; aspect-ratio: 21 / 9; object-fit: cover; }
+.challenge-history-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.challenge-history-heading .button { min-height: 31px; padding-inline: 10px; font-size: 10px; }
+.challenge-admin-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px 12px; align-items: center; border-bottom: 1px solid #ffffff0b; padding: 10px 0; }
+.challenge-admin-row > div { display: grid; min-width: 0; gap: 4px; }
+.challenge-admin-row strong { overflow-wrap: anywhere; font-size: 11px; }
+.challenge-admin-row small { color: var(--soft); font-size: 9px; overflow-wrap: anywhere; }
+.challenge-published, .challenge-pending { font-size: 9px; }
+.challenge-published { color: var(--mint); }
+.challenge-pending { color: #e6bf82; }
+.challenge-admin-row .challenge-publish-error { grid-column: 1 / -1; color: var(--danger); }
 .shop-item-row { display: flex; align-items: center; justify-content: space-between; gap: 14px; border-bottom: 1px solid #ffffff0b; padding: 11px 0; }
+.shop-item-thumbnail { width: 52px; height: 52px; flex: 0 0 52px; border-radius: 9px; object-fit: cover; }
+.shop-image-preview { width: fit-content; max-width: 100%; margin: 8px 0 12px; padding: 5px; border: 1px solid var(--line); border-radius: 10px; }
+.shop-image-preview img { display: block; max-width: min(320px, 100%); max-height: 220px; border-radius: 6px; object-fit: contain; }
+.shop-image-remove { display: flex; width: fit-content; align-items: center; gap: 8px; margin: 0 0 12px; color: var(--muted); font-size: 10px; }
+.shop-image-remove input { width: 15px; height: 15px; margin: 0; accent-color: var(--mint); }
+.shop-purchase-admin-row { display: flex; align-items: center; justify-content: space-between; gap: 14px; border-bottom: 1px solid #ffffff0b; padding: 11px 0; }
+.shop-purchase-admin-row > div:first-child { display: grid; min-width: 0; gap: 5px; }
+.shop-purchase-admin-row strong { overflow-wrap: anywhere; font-size: 11px; }
+.shop-purchase-admin-row small { color: var(--soft); font-size: 9px; overflow-wrap: anywhere; }
+.shop-inventory-admin { border-top: 1px solid var(--line); }
 .shop-item-summary { display: grid; min-width: 0; flex: 1; gap: 5px; }
 .shop-item-summary strong { overflow-wrap: anywhere; font-size: 11px; }
 .shop-item-summary small { color: var(--soft); font-size: 9px; overflow-wrap: anywhere; }

@@ -22,6 +22,7 @@ from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import case, func, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import load_only
 
 from balance_access import (
     BALANCE_COMMAND_MANAGER_DISCORD_ID,
@@ -30,22 +31,39 @@ from balance_access import (
 )
 from bank_images import center_crop_bank_banner
 from banks import BankError, create_bank, disband_bank, update_bank_profile
+from challenges import (
+    get_challenge_banner,
+    get_challenge_channel_id,
+    list_recent_challenges,
+    new_challenge,
+)
 from database import get_session, session_scope
-from economy import get_player_profile, get_transaction_history_page, record_transaction
+from economy import (
+    get_player_profile,
+    get_shop_inventory,
+    get_transaction_history_page,
+    record_transaction,
+    remove_shop_inventory_item as remove_shop_inventory_purchase,
+    set_shop_role_revocation_status,
+)
 from models import (
     Account,
     AdminAuditLog,
-    Bank,
-    BalanceCommandRoleGrant,
-    BankInvite,
-    BankMembership,
     AdminRoleGrant,
     AdminUserGrant,
+    BalanceCommandRoleGrant,
+    Bank,
+    BankInvite,
+    BankMembership,
+    BankTransaction,
+    ChallengeChannelConfig,
     DashboardSession,
     EconomyTestAccessSettings,
     EconomyTestRoleGrant,
     EconomyTransaction,
+    LogChannelConfig,
     Player,
+    ShopInventoryItem,
     ShopItem,
 )
 
@@ -623,10 +641,14 @@ def _member_name(member: dict[str, Any]) -> str:
 
 
 def _validate_bank_image(data: bytes, content_type: str) -> None:
+    _validate_uploaded_image(data, content_type, "Bank images")
+
+
+def _validate_uploaded_image(data: bytes, content_type: str, label: str) -> None:
     if len(data) > MAX_BANK_IMAGE_BYTES:
         raise HTTPException(
             status_code=status.HTTP_413_CONTENT_TOO_LARGE,
-            detail="Each bank image must be 8 MB or smaller.",
+            detail=f"{label} must be 8 MB or smaller.",
         )
     signatures = {
         "image/png": data.startswith(b"\x89PNG\r\n\x1a\n"),
@@ -637,7 +659,7 @@ def _validate_bank_image(data: bytes, content_type: str) -> None:
     if content_type not in BANK_IMAGE_TYPES or not signatures.get(content_type, False):
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail="Bank images must be valid PNG, JPEG, GIF, or WebP files.",
+            detail=f"{label} must be valid PNG, JPEG, GIF, or WebP files.",
         )
 
 
@@ -675,6 +697,56 @@ async def _read_bank_image(
                 detail="The cropped bank banner must be 8 MB or smaller.",
             )
     return data, content_type
+
+
+async def _read_shop_image(upload: UploadFile) -> tuple[bytes, str]:
+    content_type = (upload.content_type or "").lower()
+    if content_type not in BANK_IMAGE_TYPES:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="Shop item images must be PNG, JPEG, GIF, or WebP files.",
+        )
+    data = await upload.read(MAX_BANK_IMAGE_BYTES + 1)
+    if len(data) > MAX_BANK_IMAGE_BYTES:
+        raise HTTPException(
+            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            detail="Shop item images must be 8 MB or smaller.",
+        )
+    _validate_uploaded_image(data, content_type, "Shop item images")
+    return data, content_type
+
+
+async def _read_challenge_banner(
+    upload: Optional[UploadFile],
+) -> Optional[tuple[bytes, str]]:
+    if upload is None:
+        return None
+    content_type = (upload.content_type or "").lower()
+    if content_type not in BANK_IMAGE_TYPES:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="Challenge banners must be PNG, JPEG, GIF, or WebP images.",
+        )
+    data = await upload.read(MAX_BANK_IMAGE_BYTES + 1)
+    if len(data) > MAX_BANK_IMAGE_BYTES:
+        raise HTTPException(
+            status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+            detail="Challenge banners must be 8 MB or smaller.",
+        )
+    _validate_uploaded_image(data, content_type, "Challenge banners")
+    try:
+        cropped = center_crop_bank_banner(data, content_type)
+    except ValueError as error:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=str(error),
+        ) from error
+    if len(cropped) > MAX_BANK_IMAGE_BYTES:
+        raise HTTPException(
+            status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+            detail="The cropped challenge banner must be 8 MB or smaller.",
+        )
+    return cropped, content_type
 
 
 def _bank_image_url(bank: Bank, slot: str) -> Optional[str]:
@@ -1112,8 +1184,381 @@ class EconomyTestAccessRequest(BaseModel):
     enabled: bool
 
 
+class EconomyLoggingRequest(BaseModel):
+    channel_id: Optional[int] = Field(default=None, gt=0)
+    delivery_method: Literal["bot", "webhook"] = "bot"
+
+
+class ChallengeChannelRequest(BaseModel):
+    channel_id: Optional[int] = Field(default=None, gt=0)
+
+
 class EconomyTestRoleRequest(BaseModel):
     role_id: int = Field(gt=0)
+
+
+def _economy_log_channel_options(channels: list[dict[str, Any]]) -> list[dict[str, str]]:
+    return [
+        {"id": str(channel["id"]), "name": str(channel.get("name", "unnamed channel"))}
+        for channel in channels
+        if channel.get("type") in {0, 5}
+    ]
+
+
+async def _ensure_economy_log_webhook(
+    request: Request,
+    guild_id: int,
+    channel_id: int,
+) -> int:
+    bot_id_value = _environment("DISCORD_CLIENT_ID")
+    try:
+        bot_id = int(bot_id_value)
+    except (TypeError, ValueError):
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="The Discord bot application ID is not configured.",
+        )
+
+    bot_token = _environment("DISCORD_TOKEN")
+    if not bot_token:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Discord bot logging is not configured.",
+        )
+    client: aiohttp.ClientSession = request.app.state.http_session
+    try:
+        async with client.get(
+            f"{DISCORD_API}/channels/{channel_id}/webhooks",
+            headers={"Authorization": f"Bot {bot_token}"},
+        ) as response:
+            if response.status == 403:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="The bot needs Manage Webhooks permission in the selected channel.",
+                )
+            if response.status >= 400:
+                logger.warning(
+                    "Could not list economy log webhooks (HTTP %s) for guild %s",
+                    response.status,
+                    guild_id,
+                )
+                raise HTTPException(
+                    status_code=status.HTTP_502_BAD_GATEWAY,
+                    detail="Discord could not read webhooks in the selected channel.",
+                )
+            webhooks = await response.json()
+    except (aiohttp.ClientError, asyncio.TimeoutError) as error:
+        logger.exception("Could not list economy log webhooks for guild %s", guild_id)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Discord is temporarily unavailable while configuring the logging webhook.",
+        ) from error
+
+    for webhook in webhooks:
+        if (
+            webhook.get("name") == "Fihcoin Economy Logs"
+            and str(webhook.get("user", {}).get("id", "")) == str(bot_id)
+        ):
+            return int(webhook["id"])
+
+    try:
+        async with client.post(
+            f"{DISCORD_API}/channels/{channel_id}/webhooks",
+            headers={"Authorization": f"Bot {bot_token}"},
+            json={"name": "Fihcoin Economy Logs"},
+        ) as response:
+            if response.status == 403:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="The bot needs Manage Webhooks permission in the selected channel.",
+                )
+            if response.status >= 400:
+                logger.warning(
+                    "Could not create economy log webhook (HTTP %s) for guild %s",
+                    response.status,
+                    guild_id,
+                )
+                raise HTTPException(
+                    status_code=status.HTTP_502_BAD_GATEWAY,
+                    detail="Discord could not create the economy logging webhook.",
+                )
+            created = await response.json()
+    except (aiohttp.ClientError, asyncio.TimeoutError) as error:
+        logger.exception("Could not create economy log webhook for guild %s", guild_id)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Discord is temporarily unavailable while creating the logging webhook.",
+        ) from error
+    return int(created["id"])
+
+
+@router.get("/api/admin/economy-logging")
+async def get_economy_logging_settings(
+    request: Request,
+    context: MemberContext = Depends(get_member_context),
+    db: AsyncSession = Depends(get_session),
+) -> dict[str, Any]:
+    _require_balance_access_manager(context)
+    guild_id = context.session.guild_id
+    channels = _economy_log_channel_options(
+        await _discord_request(request, f"/guilds/{guild_id}/channels")
+    )
+    config = await db.scalar(
+        select(LogChannelConfig).where(
+            LogChannelConfig.guild_id == guild_id,
+            LogChannelConfig.event_type == "economy",
+        )
+    )
+    return {
+        "channel_id": str(config.channel_id) if config and config.channel_id else None,
+        "delivery_method": config.delivery_method if config else "bot",
+        "channels": channels,
+    }
+
+
+@router.put("/api/admin/economy-logging")
+async def set_economy_logging_settings(
+    payload: EconomyLoggingRequest,
+    request: Request,
+    context: MemberContext = Depends(get_member_context),
+    db: AsyncSession = Depends(get_session),
+    csrf_token: Optional[str] = Header(default=None, alias="X-CSRF-Token"),
+) -> dict[str, Any]:
+    _require_balance_access_manager(context)
+    _require_csrf(request, csrf_token)
+    guild_id = context.session.guild_id
+
+    channel_options = _economy_log_channel_options(
+        await _discord_request(request, f"/guilds/{guild_id}/channels")
+    )
+    valid_channel_ids = {int(channel["id"]) for channel in channel_options}
+    if payload.channel_id is not None and payload.channel_id not in valid_channel_ids:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Choose a text or announcement channel in this server.",
+        )
+
+    webhook_id = None
+    if payload.channel_id is not None and payload.delivery_method == "webhook":
+        webhook_id = await _ensure_economy_log_webhook(
+            request,
+            guild_id,
+            payload.channel_id,
+        )
+
+    config = await db.scalar(
+        select(LogChannelConfig)
+        .where(
+            LogChannelConfig.guild_id == guild_id,
+            LogChannelConfig.event_type == "economy",
+        )
+        .with_for_update()
+    )
+    was_enabled = bool(config and config.enabled and config.channel_id is not None)
+    is_enabled = payload.channel_id is not None
+    if not is_enabled or (is_enabled and not was_enabled):
+        for log_model in (EconomyTransaction, BankTransaction, AdminAuditLog):
+            await db.execute(
+                update(log_model)
+                .where(
+                    log_model.guild_id == guild_id,
+                    log_model.logged_at.is_(None),
+                )
+                .values(logged_at=func.now())
+            )
+
+    if config is None:
+        config = LogChannelConfig(
+            guild_id=guild_id,
+            event_type="economy",
+        )
+        db.add(config)
+    config.channel_id = payload.channel_id
+    config.enabled = is_enabled
+    config.delivery_method = payload.delivery_method
+    config.webhook_id = webhook_id
+    config.updated_by = context.session.discord_user_id
+    db.add(
+        AdminAuditLog(
+            guild_id=guild_id,
+            actor_discord_id=context.session.discord_user_id,
+            action="economy_logging_updated",
+            target_type="discord_channel",
+            target_id=str(payload.channel_id) if payload.channel_id else None,
+            details={
+                "enabled": is_enabled,
+                "delivery_method": payload.delivery_method,
+            },
+        )
+    )
+    await db.commit()
+    return {
+        "channel_id": str(payload.channel_id) if payload.channel_id else None,
+        "delivery_method": payload.delivery_method,
+        "enabled": is_enabled,
+    }
+
+
+@router.get("/api/admin/challenges/settings")
+async def get_challenge_settings(
+    request: Request,
+    context: MemberContext = Depends(get_member_context),
+    db: AsyncSession = Depends(get_session),
+) -> dict[str, Any]:
+    _require_balance_access_manager(context)
+    guild_id = context.session.guild_id
+    channels = _economy_log_channel_options(
+        await _discord_request(request, f"/guilds/{guild_id}/channels")
+    )
+    config = await db.get(ChallengeChannelConfig, guild_id)
+    return {
+        "channel_id": str(config.channel_id) if config and config.channel_id else None,
+        "channels": channels,
+    }
+
+
+@router.put("/api/admin/challenges/settings")
+async def set_challenge_settings(
+    payload: ChallengeChannelRequest,
+    request: Request,
+    context: MemberContext = Depends(get_member_context),
+    db: AsyncSession = Depends(get_session),
+    csrf_token: Optional[str] = Header(default=None, alias="X-CSRF-Token"),
+) -> dict[str, Any]:
+    _require_balance_access_manager(context)
+    _require_csrf(request, csrf_token)
+    guild_id = context.session.guild_id
+    channels = _economy_log_channel_options(
+        await _discord_request(request, f"/guilds/{guild_id}/channels")
+    )
+    valid_channel_ids = {int(channel["id"]) for channel in channels}
+    if payload.channel_id is not None and payload.channel_id not in valid_channel_ids:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Choose a text or announcement channel in this server.",
+        )
+
+    config = await db.scalar(
+        select(ChallengeChannelConfig)
+        .where(ChallengeChannelConfig.guild_id == guild_id)
+        .with_for_update()
+    )
+    if config is None:
+        config = ChallengeChannelConfig(guild_id=guild_id)
+        db.add(config)
+    config.channel_id = payload.channel_id
+    config.updated_by = context.session.discord_user_id
+    db.add(
+        AdminAuditLog(
+            guild_id=guild_id,
+            actor_discord_id=context.session.discord_user_id,
+            action="challenge_channel_updated",
+            target_type="discord_channel",
+            target_id=str(payload.channel_id) if payload.channel_id else None,
+            details={"enabled": payload.channel_id is not None},
+        )
+    )
+    await db.commit()
+    return {"channel_id": str(payload.channel_id) if payload.channel_id else None}
+
+
+def _challenge_payload(challenge: Any) -> dict[str, Any]:
+    return {
+        "id": str(challenge.id),
+        "title": challenge.title,
+        "location": challenge.location,
+        "description": challenge.description,
+        "banner_url": (
+            f"/api/challenges/{challenge.id}/banner"
+            if challenge.banner_content_type
+            else None
+        ),
+        "created_by": str(challenge.created_by),
+        "created_at": challenge.created_at.isoformat() if challenge.created_at else None,
+        "discord_channel_id": (
+            str(challenge.discord_channel_id) if challenge.discord_channel_id else None
+        ),
+        "discord_message_id": (
+            str(challenge.discord_message_id) if challenge.discord_message_id else None
+        ),
+        "published_at": challenge.published_at.isoformat() if challenge.published_at else None,
+        "publish_error": challenge.last_publish_error,
+    }
+
+
+@router.get("/api/admin/challenges")
+async def get_challenges(
+    context: MemberContext = Depends(get_member_context),
+) -> dict[str, Any]:
+    _require_balance_access_manager(context)
+    challenges = await list_recent_challenges(context.session.guild_id)
+    return {"items": [_challenge_payload(challenge) for challenge in challenges]}
+
+
+@router.post("/api/admin/challenges")
+async def create_dashboard_challenge(
+    request: Request,
+    title: str = Form(min_length=1, max_length=100),
+    location: str = Form(min_length=1, max_length=150),
+    description: str = Form(default="", max_length=1000),
+    banner: Optional[UploadFile] = File(default=None),
+    context: MemberContext = Depends(get_member_context),
+    db: AsyncSession = Depends(get_session),
+    csrf_token: Optional[str] = Header(default=None, alias="X-CSRF-Token"),
+) -> dict[str, Any]:
+    _require_balance_access_manager(context)
+    _require_csrf(request, csrf_token)
+    title = " ".join(title.split())
+    location = " ".join(location.split())
+    if not title or not location:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="Challenge title and in-game location are required.",
+        )
+    if await get_challenge_channel_id(context.session.guild_id) is None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Configure a challenge channel in Access control before creating a challenge.",
+        )
+    banner_image = await _read_challenge_banner(banner)
+    banner_data, banner_content_type = banner_image if banner_image else (None, None)
+    description = description.strip() or None
+
+    challenge = new_challenge(
+        guild_id=context.session.guild_id,
+        created_by=context.session.discord_user_id,
+        title=title,
+        location=location,
+        description=description,
+        banner_data=banner_data,
+        banner_content_type=banner_content_type,
+    )
+    db.add(challenge)
+    await db.flush()
+    db.add(
+        AdminAuditLog(
+            guild_id=context.session.guild_id,
+            actor_discord_id=context.session.discord_user_id,
+            action="challenge_created",
+            target_type="challenge",
+            target_id=str(challenge.id),
+            details={"title": title, "location": location},
+        )
+    )
+    await db.commit()
+    return _challenge_payload(challenge)
+
+
+@router.get("/api/challenges/{challenge_id}/banner")
+async def challenge_banner(challenge_id: UUID) -> Response:
+    data, content_type = await get_challenge_banner(challenge_id)
+    if data is None or content_type not in BANK_IMAGE_TYPES:
+        raise HTTPException(status_code=404, detail="Challenge banner not found.")
+    return Response(
+        content=data,
+        media_type=content_type,
+        headers={"Cache-Control": "public, max-age=3600"},
+    )
 
 
 class ShopItemRequest(BaseModel):
@@ -1162,6 +1607,11 @@ def _shop_item_payload(item: ShopItem, role_names: dict[int, str]) -> dict[str, 
         "stock": item.stock,
         "role_id": str(item.discord_role_id) if item.discord_role_id else None,
         "role_name": role_names.get(item.discord_role_id) if item.discord_role_id else None,
+        "image_url": (
+            f"/api/shop/items/{item.id}/image"
+            if item.image_content_type is not None
+            else None
+        ),
         "is_active": item.is_active,
     }
 
@@ -1179,6 +1629,20 @@ async def list_shop_management_data(
     )
     items = await db.scalars(
         select(ShopItem)
+        .options(
+            load_only(
+                ShopItem.id,
+                ShopItem.guild_id,
+                ShopItem.name,
+                ShopItem.emoji,
+                ShopItem.description,
+                ShopItem.price,
+                ShopItem.stock,
+                ShopItem.discord_role_id,
+                ShopItem.image_content_type,
+                ShopItem.is_active,
+            )
+        )
         .where(ShopItem.guild_id == context.session.guild_id)
         .order_by(ShopItem.is_active.desc(), ShopItem.name, ShopItem.id)
     )
@@ -1186,6 +1650,30 @@ async def list_shop_management_data(
         "items": [_shop_item_payload(item, role_names) for item in items.all()],
         "roles": assignable_roles,
     }
+
+
+@router.get("/api/shop/items/{item_id}/image")
+async def shop_item_image(item_id: UUID) -> Response:
+    async with session_scope() as db:
+        image = await db.execute(
+            select(ShopItem.image_data, ShopItem.image_content_type).where(
+                ShopItem.id == item_id
+            )
+        )
+        row = image.one_or_none()
+    if row is None:
+        raise HTTPException(status_code=404, detail="Shop item image not found.")
+    data, content_type = row
+    if data is None or content_type not in BANK_IMAGE_TYPES:
+        raise HTTPException(status_code=404, detail="Shop item image not found.")
+    return Response(
+        content=data,
+        media_type=content_type,
+        headers={
+            "Cache-Control": "public, max-age=60",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
 
 
 @router.post("/api/admin/shop/items")
@@ -1234,6 +1722,82 @@ async def create_shop_item(
     )
     await db.commit()
     return {"id": str(item.id)}
+
+
+@router.post("/api/admin/shop/items/{item_id}/image")
+async def upload_shop_item_image(
+    item_id: UUID,
+    request: Request,
+    image: UploadFile = File(...),
+    context: MemberContext = Depends(get_member_context),
+    db: AsyncSession = Depends(get_session),
+    csrf_token: Optional[str] = Header(default=None, alias="X-CSRF-Token"),
+) -> dict[str, str]:
+    await _require_shop_access(context)
+    _require_csrf(request, csrf_token)
+    data, content_type = await _read_shop_image(image)
+    item = await db.scalar(
+        select(ShopItem)
+        .where(
+            ShopItem.guild_id == context.session.guild_id,
+            ShopItem.id == item_id,
+        )
+        .with_for_update()
+    )
+    if item is None:
+        raise HTTPException(status_code=404, detail="Shop item not found.")
+    item.image_data = data
+    item.image_content_type = content_type
+    item.updated_by = context.session.discord_user_id
+    db.add(
+        AdminAuditLog(
+            guild_id=context.session.guild_id,
+            actor_discord_id=context.session.discord_user_id,
+            action="shop_item_image_updated",
+            target_type="shop_item",
+            target_id=str(item.id),
+        )
+    )
+    await db.commit()
+    return {"image_url": f"/api/shop/items/{item.id}/image"}
+
+
+@router.delete("/api/admin/shop/items/{item_id}/image")
+async def delete_shop_item_image(
+    item_id: UUID,
+    request: Request,
+    context: MemberContext = Depends(get_member_context),
+    db: AsyncSession = Depends(get_session),
+    csrf_token: Optional[str] = Header(default=None, alias="X-CSRF-Token"),
+) -> dict[str, bool]:
+    await _require_shop_access(context)
+    _require_csrf(request, csrf_token)
+    item = await db.scalar(
+        select(ShopItem)
+        .where(
+            ShopItem.guild_id == context.session.guild_id,
+            ShopItem.id == item_id,
+        )
+        .with_for_update()
+    )
+    if item is None:
+        raise HTTPException(status_code=404, detail="Shop item not found.")
+    changed = item.image_data is not None
+    item.image_data = None
+    item.image_content_type = None
+    item.updated_by = context.session.discord_user_id
+    if changed:
+        db.add(
+            AdminAuditLog(
+                guild_id=context.session.guild_id,
+                actor_discord_id=context.session.discord_user_id,
+                action="shop_item_image_removed",
+                target_type="shop_item",
+                target_id=str(item.id),
+            )
+        )
+    await db.commit()
+    return {"removed": changed}
 
 
 @router.put("/api/admin/shop/items/{item_id}")
@@ -1638,6 +2202,213 @@ async def search_guild_members(
             }
         )
     return {"items": items}
+
+
+def _shop_inventory_item_payload(item: ShopInventoryItem) -> dict[str, Any]:
+    return {
+        "receipt_id": str(item.id),
+        "item_name": item.item_name,
+        "item_emoji": item.item_emoji,
+        "price_paid": str(item.price_paid),
+        "discord_role_id": str(item.discord_role_id) if item.discord_role_id else None,
+        "role_fulfillment_status": item.role_fulfillment_status,
+        "role_revocation_status": item.role_revocation_status,
+        "created_at": item.created_at.isoformat() if item.created_at else None,
+        "is_removed": item.is_removed,
+        "removed_at": item.removed_at.isoformat() if item.removed_at else None,
+        "removed_by": str(item.removed_by) if item.removed_by else None,
+        "removal_refunded": item.removal_refunded,
+        "removal_reason": item.removal_reason,
+    }
+
+
+@router.get("/api/admin/members/{discord_user_id}/shop-inventory")
+async def list_member_shop_inventory(
+    request: Request,
+    discord_user_id: int,
+    context: MemberContext = Depends(require_admin),
+) -> dict[str, Any]:
+    target_member = await _current_member(
+        request,
+        context.session.guild_id,
+        discord_user_id,
+    )
+    if target_member is None:
+        raise HTTPException(status_code=404, detail="The selected user is not a member of this Discord server.")
+    items = await get_shop_inventory(
+        context.session.guild_id,
+        discord_user_id,
+        limit=100,
+    )
+    return {"items": [_shop_inventory_item_payload(item) for item in items]}
+
+
+class ShopInventoryRemovalRequest(BaseModel):
+    refund: bool
+    reason: str = Field(min_length=1, max_length=500)
+
+    @field_validator("reason")
+    @classmethod
+    def validate_reason(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("A reason is required.")
+        return value
+
+
+async def _remove_shop_reward_role(
+    request: Request,
+    guild_id: int,
+    discord_user_id: int,
+    role_id: int,
+) -> str:
+    bot_token = _environment("DISCORD_TOKEN")
+    if not bot_token:
+        logger.error("DISCORD_TOKEN is not configured; cannot revoke a shop reward role.")
+        return "failed"
+    client: aiohttp.ClientSession = request.app.state.http_session
+    try:
+        async with client.delete(
+            f"{DISCORD_API}/guilds/{guild_id}/members/{discord_user_id}/roles/{role_id}",
+            headers={"Authorization": f"Bot {bot_token}"},
+        ) as response:
+            if response.status == 404:
+                return "not_present"
+            if response.status >= 400:
+                logger.warning(
+                    "Discord role revocation failed with HTTP %s for user %s role %s",
+                    response.status,
+                    discord_user_id,
+                    role_id,
+                )
+                return "failed"
+            return "revoked"
+    except (aiohttp.ClientError, asyncio.TimeoutError):
+        logger.exception(
+            "Could not reach Discord to revoke shop role %s from user %s",
+            role_id,
+            discord_user_id,
+        )
+        return "failed"
+
+
+@router.post("/api/admin/members/{discord_user_id}/shop-inventory/{inventory_item_id}/remove")
+async def remove_member_shop_inventory_item(
+    discord_user_id: int,
+    inventory_item_id: UUID,
+    payload: ShopInventoryRemovalRequest,
+    request: Request,
+    context: MemberContext = Depends(require_admin),
+    csrf_token: Optional[str] = Header(default=None, alias="X-CSRF-Token"),
+) -> dict[str, Any]:
+    _require_csrf(request, csrf_token)
+    target_member = await _current_member(
+        request,
+        context.session.guild_id,
+        discord_user_id,
+    )
+    if target_member is None:
+        raise HTTPException(status_code=404, detail="The selected user is not a member of this Discord server.")
+    try:
+        result = await remove_shop_inventory_purchase(
+            context.session.guild_id,
+            discord_user_id,
+            inventory_item_id,
+            admin_discord_id=context.session.discord_user_id,
+            refund=payload.refund,
+            reason=payload.reason,
+        )
+    except ValueError as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
+    except Exception as error:
+        logger.exception(
+            "Could not remove shop purchase %s for member %s",
+            inventory_item_id,
+            discord_user_id,
+        )
+        raise HTTPException(
+            status_code=500,
+            detail="Could not remove this shop purchase.",
+        ) from error
+
+    role_status = result.role_revocation_status
+    if result.discord_role_id is not None:
+        member_role_ids = {
+            int(role_id) for role_id in target_member.get("roles", [])
+        }
+        role_status = (
+            await _remove_shop_reward_role(
+                request,
+                context.session.guild_id,
+                discord_user_id,
+                result.discord_role_id,
+            )
+            if result.discord_role_id in member_role_ids
+            else "not_present"
+        )
+        await set_shop_role_revocation_status(
+            context.session.guild_id,
+            inventory_item_id,
+            role_status,
+        )
+
+    return {
+        "receipt_id": str(result.inventory_item_id),
+        "item_name": result.item_name,
+        "refunded": payload.refund,
+        "refund_amount": str(result.price_paid) if payload.refund else "0.00",
+        "wallet_balance": str(result.wallet_balance) if result.wallet_balance is not None else None,
+        "role_revocation_status": role_status,
+    }
+
+
+@router.post("/api/admin/members/{discord_user_id}/shop-inventory/{inventory_item_id}/retry-role-revocation")
+async def retry_member_shop_role_revocation(
+    discord_user_id: int,
+    inventory_item_id: UUID,
+    request: Request,
+    context: MemberContext = Depends(require_admin),
+    db: AsyncSession = Depends(get_session),
+    csrf_token: Optional[str] = Header(default=None, alias="X-CSRF-Token"),
+) -> dict[str, str]:
+    _require_csrf(request, csrf_token)
+    target_member = await _current_member(
+        request,
+        context.session.guild_id,
+        discord_user_id,
+    )
+    if target_member is None:
+        raise HTTPException(status_code=404, detail="The selected user is not a member of this Discord server.")
+    purchase = await db.scalar(
+        select(ShopInventoryItem).where(
+            ShopInventoryItem.guild_id == context.session.guild_id,
+            ShopInventoryItem.owner_discord_id == discord_user_id,
+            ShopInventoryItem.id == inventory_item_id,
+            ShopInventoryItem.is_removed.is_(True),
+            ShopInventoryItem.discord_role_id.is_not(None),
+            ShopInventoryItem.role_revocation_status.in_(("failed", "pending")),
+        )
+    )
+    if purchase is None:
+        raise HTTPException(status_code=404, detail="No pending role revocation exists for that receipt.")
+    role_id = int(purchase.discord_role_id)
+    member_role_ids = {int(role_id) for role_id in target_member.get("roles", [])}
+    role_status = (
+        await _remove_shop_reward_role(
+            request,
+            context.session.guild_id,
+            discord_user_id,
+            role_id,
+        )
+        if role_id in member_role_ids
+        else "not_present"
+    )
+    await set_shop_role_revocation_status(
+        context.session.guild_id,
+        inventory_item_id,
+        role_status,
+    )
+    return {"role_revocation_status": role_status}
 
 
 class BalanceSetRequest(BaseModel):

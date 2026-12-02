@@ -89,6 +89,97 @@ async def initialize_database() -> None:
         await connection.run_sync(Base.metadata.create_all)
         await connection.execute(
             text(
+                "ALTER TABLE economy_transactions "
+                "ADD COLUMN IF NOT EXISTS logged_at TIMESTAMPTZ"
+            )
+        )
+        await connection.execute(
+            text(
+                "ALTER TABLE bank_transactions "
+                "ADD COLUMN IF NOT EXISTS logged_at TIMESTAMPTZ"
+            )
+        )
+        await connection.execute(
+            text(
+                "ALTER TABLE admin_audit_logs "
+                "ADD COLUMN IF NOT EXISTS logged_at TIMESTAMPTZ"
+            )
+        )
+        await connection.execute(
+            text(
+                "ALTER TABLE log_channel_configs "
+                "ALTER COLUMN channel_id DROP NOT NULL, "
+                "ADD COLUMN IF NOT EXISTS delivery_method VARCHAR(16) "
+                "NOT NULL DEFAULT 'bot', "
+                "ADD COLUMN IF NOT EXISTS webhook_id BIGINT"
+            )
+        )
+        await connection.execute(
+            text(
+                "ALTER TABLE log_channel_configs "
+                "DROP CONSTRAINT IF EXISTS ck_log_channel_delivery_method"
+            )
+        )
+        await connection.execute(
+            text(
+                "ALTER TABLE log_channel_configs "
+                "ADD CONSTRAINT ck_log_channel_delivery_method "
+                "CHECK (delivery_method IN ('bot', 'webhook'))"
+            )
+        )
+        await connection.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_transactions_guild_log_pending "
+                "ON economy_transactions (guild_id, logged_at, created_at)"
+            )
+        )
+        await connection.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_bank_transactions_guild_log_pending "
+                "ON bank_transactions (guild_id, logged_at, created_at)"
+            )
+        )
+        await connection.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_admin_audit_guild_log_pending "
+                "ON admin_audit_logs (guild_id, logged_at, created_at)"
+            )
+        )
+        await connection.execute(
+            text(
+                "ALTER TABLE shop_items "
+                "ADD COLUMN IF NOT EXISTS image_data BYTEA, "
+                "ADD COLUMN IF NOT EXISTS image_content_type VARCHAR(32)"
+            )
+        )
+        await connection.execute(
+            text(
+                "ALTER TABLE shop_inventory_items "
+                "ADD COLUMN IF NOT EXISTS role_revocation_status VARCHAR(20) "
+                "NOT NULL DEFAULT 'not_required', "
+                "ADD COLUMN IF NOT EXISTS is_removed BOOLEAN NOT NULL DEFAULT false, "
+                "ADD COLUMN IF NOT EXISTS removed_at TIMESTAMPTZ, "
+                "ADD COLUMN IF NOT EXISTS removed_by BIGINT, "
+                "ADD COLUMN IF NOT EXISTS removal_refunded BOOLEAN NOT NULL DEFAULT false, "
+                "ADD COLUMN IF NOT EXISTS removal_reason TEXT"
+            )
+        )
+        await connection.execute(
+            text(
+                "ALTER TABLE shop_inventory_items "
+                "DROP CONSTRAINT IF EXISTS ck_shop_inventory_role_revocation_status"
+            )
+        )
+        await connection.execute(
+            text(
+                "ALTER TABLE shop_inventory_items "
+                "ADD CONSTRAINT ck_shop_inventory_role_revocation_status "
+                "CHECK (role_revocation_status IN "
+                "('not_required', 'pending', 'revoked', 'not_present', 'failed'))"
+            )
+        )
+        await connection.execute(
+            text(
                 "ALTER TABLE banks "
                 "ADD COLUMN IF NOT EXISTS balance NUMERIC(20, 2) NOT NULL DEFAULT 0.00"
             )

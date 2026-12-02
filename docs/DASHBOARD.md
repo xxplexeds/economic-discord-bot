@@ -66,6 +66,7 @@ variables only. Never expose them through a `NEXT_PUBLIC_` variable.
 | `GET /api/me/bank` | Own bank membership and profile |
 | `POST`, `PUT`, `DELETE /api/me/bank` | Own bank management, CSRF protected |
 | `GET /api/banks/{bank_id}/images/{slot}` | Public bank profile image |
+| `GET /api/shop/items/{item_id}/image` | Public shop item image |
 | `GET /api/admin/overview` | Current administrator |
 | `GET /api/admin/banks` | Current administrator |
 | `GET /api/admin/members?query=...` | Current administrator |
@@ -77,10 +78,20 @@ variables only. Never expose them through a `NEXT_PUBLIC_` variable.
 | `GET`, `PUT /api/admin/economy-test-access` | User `777341204047331348`; updates are CSRF protected |
 | `POST /api/admin/economy-test-access/roles` | User `777341204047331348`, CSRF protected |
 | `DELETE /api/admin/economy-test-access/roles/{role_id}` | User `777341204047331348`, CSRF protected |
+| `GET /api/admin/economy-logging` | User `777341204047331348` |
+| `PUT /api/admin/economy-logging` | User `777341204047331348`, CSRF protected |
+| `GET /api/admin/challenges/settings` | User `777341204047331348` |
+| `PUT /api/admin/challenges/settings` | User `777341204047331348`, CSRF protected |
+| `GET`, `POST /api/admin/challenges` | User `777341204047331348`; creation is CSRF protected |
+| `GET /api/challenges/{challenge_id}/banner` | Public challenge banner |
 | `GET /api/admin/shop` | Balance-command manager or assigned role |
 | `POST /api/admin/shop/items` | Balance-command manager or assigned role, CSRF protected |
 | `PUT /api/admin/shop/items/{item_id}` | Balance-command manager or assigned role, CSRF protected |
 | `PATCH /api/admin/shop/items/{item_id}/status` | Balance-command manager or assigned role, CSRF protected |
+| `POST`, `DELETE /api/admin/shop/items/{item_id}/image` | Balance-command manager or assigned role, CSRF protected |
+| `GET /api/admin/members/{discord_user_id}/shop-inventory` | Current administrator |
+| `POST /api/admin/members/{discord_user_id}/shop-inventory/{inventory_item_id}/remove` | Current administrator, CSRF protected |
+| `POST /api/admin/members/{discord_user_id}/shop-inventory/{inventory_item_id}/retry-role-revocation` | Current administrator, CSRF protected |
 
 Set `RELEASE_GUILD_ID` to the one guild served by the release. `DISCORD_GUILD_ID`
 is accepted as a development fallback. `DASHBOARD_API_URL` and

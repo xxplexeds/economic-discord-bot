@@ -138,6 +138,7 @@ class BankTransaction(Base):
         CheckConstraint("amount >= 0", name="ck_bank_transaction_nonnegative_amount"),
         CheckConstraint("balance_after >= 0", name="ck_bank_transaction_nonnegative_balance"),
         Index("ix_bank_transactions_bank_created", "bank_id", "created_at"),
+        Index("ix_bank_transactions_guild_log_pending", "guild_id", "logged_at", "created_at"),
     )
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     guild_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
@@ -152,6 +153,7 @@ class BankTransaction(Base):
     balance_after: Mapped[Decimal] = mapped_column(Numeric(20, 2), nullable=False)
     note: Mapped[Optional[str]] = mapped_column(String(250), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    logged_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class Account(Base):
@@ -178,6 +180,7 @@ class EconomyTransaction(Base):
         Index("ix_transactions_actor_created", "actor_discord_id", "created_at"),
         Index("ix_transactions_sender_created", "sender_discord_id", "created_at"),
         Index("ix_transactions_recipient_created", "recipient_discord_id", "created_at"),
+        Index("ix_transactions_guild_log_pending", "guild_id", "logged_at", "created_at"),
     )
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     guild_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
@@ -189,6 +192,7 @@ class EconomyTransaction(Base):
     fee: Mapped[Decimal] = mapped_column(Numeric(20, 2), nullable=False, default=Decimal("0.00"), server_default="0.00")
     note: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    logged_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class DailyRewardClaim(Base):
@@ -228,6 +232,8 @@ class ShopItem(Base):
     price: Mapped[Decimal] = mapped_column(Numeric(20, 2), nullable=False)
     stock: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     discord_role_id: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)
+    image_data: Mapped[Optional[bytes]] = mapped_column(LargeBinary, nullable=True)
+    image_content_type: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default="true")
     created_by: Mapped[int] = mapped_column(BigInteger, nullable=False)
     updated_by: Mapped[int] = mapped_column(BigInteger, nullable=False)
@@ -242,6 +248,10 @@ class ShopInventoryItem(Base):
         CheckConstraint(
             "role_fulfillment_status IN ('not_required', 'pending', 'applied', 'failed')",
             name="ck_shop_inventory_role_fulfillment_status",
+        ),
+        CheckConstraint(
+            "role_revocation_status IN ('not_required', 'pending', 'revoked', 'not_present', 'failed')",
+            name="ck_shop_inventory_role_revocation_status",
         ),
         Index("ix_shop_inventory_guild_owner_created", "guild_id", "owner_discord_id", "created_at"),
     )
@@ -263,6 +273,17 @@ class ShopInventoryItem(Base):
         default="not_required",
         server_default="not_required",
     )
+    role_revocation_status: Mapped[str] = mapped_column(
+        String(20),
+        nullable=False,
+        default="not_required",
+        server_default="not_required",
+    )
+    is_removed: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
+    removed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    removed_by: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)
+    removal_refunded: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
+    removal_reason: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 
 
@@ -357,6 +378,7 @@ class AdminAuditLog(Base):
         Index("ix_admin_audit_guild_created", "guild_id", "created_at"),
         Index("ix_admin_audit_actor_created", "actor_discord_id", "created_at"),
         Index("ix_admin_audit_action_created", "action", "created_at"),
+        Index("ix_admin_audit_guild_log_pending", "guild_id", "logged_at", "created_at"),
     )
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     guild_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
@@ -366,6 +388,7 @@ class AdminAuditLog(Base):
     target_id: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
     details: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    logged_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class DashboardSession(Base):
@@ -398,14 +421,65 @@ class GuildSettings(Base):
 class LogChannelConfig(Base):
     """Maps an event category to a configured Discord text channel."""
     __tablename__ = "log_channel_configs"
-    __table_args__ = (UniqueConstraint("guild_id", "event_type", name="uq_log_channel_guild_event"),)
+    __table_args__ = (
+        UniqueConstraint("guild_id", "event_type", name="uq_log_channel_guild_event"),
+        CheckConstraint(
+            "delivery_method IN ('bot', 'webhook')",
+            name="ck_log_channel_delivery_method",
+        ),
+    )
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     guild_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
     event_type: Mapped[str] = mapped_column(String(48), nullable=False)
-    channel_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    channel_id: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)
     enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default="true")
+    delivery_method: Mapped[str] = mapped_column(
+        String(16),
+        nullable=False,
+        default="bot",
+        server_default="bot",
+    )
+    webhook_id: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)
     updated_by: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
+
+
+class ChallengeChannelConfig(Base):
+    __tablename__ = "challenge_channel_configs"
+    guild_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    channel_id: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)
+    updated_by: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        onupdate=func.now(),
+        nullable=False,
+    )
+
+
+class Challenge(Base):
+    __tablename__ = "challenges"
+    __table_args__ = (
+        Index("ix_challenges_guild_created", "guild_id", "created_at"),
+        Index("ix_challenges_pending_publish", "guild_id", "published_at", "created_at"),
+    )
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    guild_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    created_by: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    title: Mapped[str] = mapped_column(String(100), nullable=False)
+    location: Mapped[str] = mapped_column(String(150), nullable=False)
+    description: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    banner_data: Mapped[Optional[bytes]] = mapped_column(LargeBinary, nullable=True)
+    banner_content_type: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
+    discord_channel_id: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)
+    discord_message_id: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)
+    published_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_publish_error: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        nullable=False,
+    )
 
 
 class BackupRecord(Base):

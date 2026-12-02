@@ -8,6 +8,7 @@ from uuid import UUID
 
 from sqlalchemy import func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.orm import load_only
 
 from database import session_scope
 from models import (
@@ -64,6 +65,16 @@ class ShopPurchaseResult:
     price_paid: Decimal
     wallet_balance: Decimal
     discord_role_id: int | None
+
+
+@dataclass(frozen=True)
+class ShopInventoryRemovalResult:
+    inventory_item_id: UUID
+    item_name: str
+    price_paid: Decimal
+    wallet_balance: Decimal | None
+    discord_role_id: int | None
+    role_revocation_status: str
 
 
 async def _get_locked_wallet_accounts(
@@ -251,6 +262,19 @@ async def list_active_shop_items(guild_id: int) -> list[ShopItem]:
     async with session_scope() as session:
         result = await session.scalars(
             select(ShopItem)
+            .options(
+                load_only(
+                    ShopItem.id,
+                    ShopItem.guild_id,
+                    ShopItem.name,
+                    ShopItem.emoji,
+                    ShopItem.description,
+                    ShopItem.price,
+                    ShopItem.stock,
+                    ShopItem.discord_role_id,
+                    ShopItem.image_content_type,
+                )
+            )
             .where(ShopItem.guild_id == guild_id, ShopItem.is_active.is_(True))
             .order_by(ShopItem.name, ShopItem.id)
         )
@@ -269,6 +293,18 @@ async def purchase_shop_item(
         async with session.begin():
             item = await session.scalar(
                 select(ShopItem)
+                .options(
+                    load_only(
+                        ShopItem.id,
+                        ShopItem.guild_id,
+                        ShopItem.name,
+                        ShopItem.emoji,
+                        ShopItem.price,
+                        ShopItem.stock,
+                        ShopItem.discord_role_id,
+                        ShopItem.is_active,
+                    )
+                )
                 .where(
                     ShopItem.guild_id == guild_id,
                     ShopItem.id == shop_item_id,
@@ -355,6 +391,126 @@ async def get_shop_inventory(
             .limit(safe_limit)
         )
         return list(result.all())
+
+
+async def remove_shop_inventory_item(
+    guild_id: int,
+    owner_discord_id: int,
+    inventory_item_id: UUID,
+    *,
+    admin_discord_id: int,
+    refund: bool,
+    reason: str,
+) -> ShopInventoryRemovalResult:
+    async with session_scope() as session:
+        async with session.begin():
+            inventory_item = await session.scalar(
+                select(ShopInventoryItem)
+                .where(
+                    ShopInventoryItem.guild_id == guild_id,
+                    ShopInventoryItem.owner_discord_id == owner_discord_id,
+                    ShopInventoryItem.id == inventory_item_id,
+                )
+                .with_for_update()
+            )
+            if inventory_item is None:
+                raise ValueError("That purchase receipt was not found for this member.")
+            if inventory_item.is_removed:
+                raise ValueError("That purchase was already removed.")
+
+            shop_item = await session.scalar(
+                select(ShopItem)
+                .where(
+                    ShopItem.guild_id == guild_id,
+                    ShopItem.id == inventory_item.shop_item_id,
+                )
+                .with_for_update()
+            )
+            if shop_item is None:
+                raise RuntimeError("The shop item associated with this receipt is missing.")
+            if shop_item.stock is not None and shop_item.stock >= 2_147_483_647:
+                raise ValueError("The item's stock is at its maximum and cannot be restored.")
+
+            wallet_balance: Decimal | None = None
+            price_paid = Decimal(inventory_item.price_paid)
+            if refund:
+                players, wallets = await _get_locked_wallet_accounts(
+                    session,
+                    guild_id,
+                    [owner_discord_id],
+                )
+                wallet = wallets[players[owner_discord_id].id]
+                wallet_balance = Decimal(wallet.balance) + price_paid
+                if wallet_balance > MAX_ACCOUNT_BALANCE:
+                    raise ValueError("Refund would exceed the member's maximum wallet balance.")
+                wallet.balance = wallet_balance
+                await record_transaction(
+                    session,
+                    guild_id=guild_id,
+                    transaction_type="shop_refund",
+                    amount=price_paid,
+                    actor_discord_id=admin_discord_id,
+                    recipient_discord_id=owner_discord_id,
+                    note=f"Admin shop refund: {reason}"[:500],
+                )
+
+            if shop_item.stock is not None:
+                shop_item.stock += 1
+            role_revocation_status = (
+                "pending" if inventory_item.discord_role_id is not None else "not_required"
+            )
+            inventory_item.is_removed = True
+            inventory_item.removed_at = func.now()
+            inventory_item.removed_by = admin_discord_id
+            inventory_item.removal_refunded = refund
+            inventory_item.removal_reason = reason
+            inventory_item.role_revocation_status = role_revocation_status
+            session.add(
+                AdminAuditLog(
+                    guild_id=guild_id,
+                    actor_discord_id=admin_discord_id,
+                    action="shop_inventory_item_removed",
+                    target_type="shop_purchase",
+                    target_id=str(inventory_item.id),
+                    details={
+                        "owner_discord_id": owner_discord_id,
+                        "item_name": inventory_item.item_name,
+                        "price_paid": str(price_paid),
+                        "refunded": refund,
+                        "reason": reason,
+                        "stock_restored": shop_item.stock is not None,
+                    },
+                )
+            )
+            return ShopInventoryRemovalResult(
+                inventory_item_id=inventory_item.id,
+                item_name=inventory_item.item_name,
+                price_paid=price_paid,
+                wallet_balance=wallet_balance,
+                discord_role_id=inventory_item.discord_role_id,
+                role_revocation_status=role_revocation_status,
+            )
+
+
+async def set_shop_role_revocation_status(
+    guild_id: int,
+    inventory_item_id: UUID,
+    status: str,
+) -> bool:
+    if status not in {"revoked", "not_present", "failed"}:
+        raise ValueError("Invalid shop role revocation status.")
+    async with session_scope() as session:
+        async with session.begin():
+            result = await session.execute(
+                update(ShopInventoryItem)
+                .where(
+                    ShopInventoryItem.guild_id == guild_id,
+                    ShopInventoryItem.id == inventory_item_id,
+                    ShopInventoryItem.is_removed.is_(True),
+                )
+                .values(role_revocation_status=status)
+            )
+            return result.rowcount == 1
 
 
 async def set_shop_role_fulfillment_status(

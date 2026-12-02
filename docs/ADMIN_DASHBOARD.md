@@ -32,7 +32,25 @@ while beta access is disabled.
 The shop management panel uses that same manager-and-assigned-role allowlist.
 Authorized members can create, edit, activate, and deactivate shop listings;
 each listing has an emoji, description, wallet price, finite or unlimited stock,
-and an optional Discord role reward.
+an optional image, and an optional Discord role reward.
+
+Access control also lets the designated manager choose an optional economy
+logging channel and whether messages are sent by the bot or a webhook. Webhook
+mode creates or reuses a Fihcoin webhook in that channel and requires the bot's
+Manage Webhooks permission. Logs include admin audit actions, wallet
+transactions, and shared-bank activity.
+
+The Engagement section configures a challenge channel and provides a dashboard
+form for challenge announcements. The designated manager can also use
+`/challenge`; both paths publish the same Components V2 card with a required
+title and in-game location, optional description, and optional PNG/JPEG/GIF/
+WebP banner center-cropped to 21:9.
+
+Server administrators can inspect a member's shop receipts in Member lookup.
+They can remove a purchased item with or without refunding its original price
+to the member's wallet. Removal restores finite stock and attempts to revoke
+the item's Discord role. Each removal requires a reason and is recorded in the
+audit log; purchase receipts remain visible in `/inventory` and Member lookup.
 
 ## Economy-level blocked users
 

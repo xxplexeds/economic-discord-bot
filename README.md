@@ -78,4 +78,6 @@ each sender can give up to 10,000 Fihcoins in any rolling 12-hour period.
 Members can browse and buy with `/shop`, then review purchases with `/inventory`.
 The dashboard shop panel lets the designated balance-command manager and
 assigned roles create listings with emojis, descriptions, prices, optional
-stock limits, and optional Discord role rewards.
+stock limits, optional item images, and optional Discord role rewards. Server
+admins can review member receipts and remove purchases with or without a refund
+from Member lookup.
