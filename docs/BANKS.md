@@ -31,7 +31,10 @@ separate from members' personal bank accounts.
 - `/bank accept bank_name` and `/bank decline bank_name` respond to invitations.
 - `/bank view` shows the caller's bank; `/bank view bank_name` looks up any bank
   in the server, including its description, images, vault balance, capacity,
-  and storage level.
+  and storage level. Its **Members leaderboard** button privately ranks up to
+  25 bank members by their combined personal wallet and personal bank balance.
+- `/bank-leaderboard` shows the server's top 25 banks, ranked by shared vault
+  balance, with each bank's owner and member count.
 - `/bank deposit amount` and `/bank withdraw amount` move currency between a
   member's wallet and the shared vault. The owner transacts immediately; other
   members' requests are sent to the owner by DM for approval or rejection.

@@ -492,6 +492,16 @@ class BankDetails(NamedTuple):
     member_count: int
 
 
+class BankMemberLeaderboardEntry(NamedTuple):
+    discord_user_id: int
+    total_balance: Decimal
+
+
+class BankLeaderboardEntry(NamedTuple):
+    bank: Bank
+    member_count: int
+
+
 async def get_bank_details(
     guild_id: int,
     viewer_discord_id: int,
@@ -534,6 +544,73 @@ async def get_bank_details(
             .limit(25)
         )
         return BankDetails(bank, list(result.all()), member_count)
+
+
+async def get_bank_member_leaderboard(
+    guild_id: int,
+    bank_id: UUID,
+    *,
+    limit: int = 25,
+) -> tuple[list[BankMemberLeaderboardEntry], int]:
+    async with session_scope() as session:
+        total_count = await session.scalar(
+            select(func.count(BankMembership.id)).where(
+                BankMembership.guild_id == guild_id,
+                BankMembership.bank_id == bank_id,
+            )
+        )
+        total_balance = func.coalesce(func.sum(Account.balance), Decimal("0.00"))
+        result = await session.execute(
+            select(
+                BankMembership.discord_user_id,
+                total_balance.label("total_balance"),
+            )
+            .outerjoin(
+                Player,
+                (Player.guild_id == BankMembership.guild_id)
+                & (Player.discord_user_id == BankMembership.discord_user_id),
+            )
+            .outerjoin(Account, Account.player_id == Player.id)
+            .where(
+                BankMembership.guild_id == guild_id,
+                BankMembership.bank_id == bank_id,
+                (Account.id.is_(None)) | (Account.account_type.in_(("wallet", "bank"))),
+            )
+            .group_by(BankMembership.discord_user_id)
+            .order_by(
+                total_balance.desc(),
+                BankMembership.discord_user_id.asc(),
+            )
+            .limit(max(1, min(limit, 25)))
+        )
+        return (
+            [
+                BankMemberLeaderboardEntry(discord_user_id, balance)
+                for discord_user_id, balance in result.all()
+            ],
+            int(total_count or 0),
+        )
+
+
+async def get_bank_leaderboard(
+    guild_id: int,
+    *,
+    limit: int = 25,
+) -> list[BankLeaderboardEntry]:
+    async with session_scope() as session:
+        member_count = func.count(BankMembership.id)
+        result = await session.execute(
+            select(Bank, member_count.label("member_count"))
+            .outerjoin(BankMembership, BankMembership.bank_id == Bank.id)
+            .where(Bank.guild_id == guild_id)
+            .group_by(Bank.id)
+            .order_by(Bank.balance.desc(), Bank.name.asc(), Bank.id.asc())
+            .limit(max(1, min(limit, 25)))
+        )
+        return [
+            BankLeaderboardEntry(bank, int(count))
+            for bank, count in result.all()
+        ]
 
 
 async def _wallet_account(session, guild_id: int, discord_user_id: int) -> Account:
