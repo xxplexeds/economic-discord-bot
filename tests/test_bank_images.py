@@ -1,14 +1,91 @@
 from io import BytesIO
 import os
 import unittest
+from decimal import Decimal
+from types import SimpleNamespace
 from uuid import uuid4
 from unittest.mock import patch
 
+import discord
 from PIL import Image, ImageSequence
 
-from bot import _bank_profile_image_url
+from banks import BankDetails, BankLeaderboardEntry, BankMemberLeaderboardEntry
+from bot import (
+    BankLeaderboardView,
+    BankMembersLeaderboardView,
+    _bank_profile_image_url,
+    bank_details_view,
+    bank_leaderboard,
+    bot,
+)
 from bank_images import center_crop_bank_banner
 from models import Bank
+
+
+class BankLeaderboardTests(unittest.TestCase):
+    def setUp(self):
+        self.bank = Bank(
+            id=uuid4(),
+            guild_id=1,
+            name="Golden Fish",
+            normalized_name="golden fish",
+            owner_discord_id=100,
+            balance=Decimal("1250.50"),
+            upgrade_level=1,
+        )
+
+    def test_bank_view_includes_members_leaderboard_button(self):
+        view = bank_details_view(
+            SimpleNamespace(name="Test Server"),
+            BankDetails(self.bank, [100, 200], 2),
+        )
+        action_row = next(
+            child for child in view.children if isinstance(child, discord.ui.ActionRow)
+        )
+        self.assertEqual(action_row.children[0].label, "Members leaderboard")
+        self.assertIsInstance(view, discord.ui.LayoutView)
+
+    def test_members_leaderboard_mentions_ranked_members_and_balances(self):
+        view = BankMembersLeaderboardView(
+            bank_name="Golden Fish",
+            entries=[
+                BankMemberLeaderboardEntry(100, Decimal("2000.00")),
+                BankMemberLeaderboardEntry(200, Decimal("125.50")),
+            ],
+            total_count=2,
+        )
+        text = "\n".join(
+            child.content
+            for child in view.children[0].children
+            if hasattr(child, "content")
+        )
+        self.assertIn("<@100>", text)
+        self.assertIn("2,000.00", text)
+        self.assertIn("<@200>", text)
+        self.assertIn("125.50", text)
+        self.assertIn("combined personal wallet + bank", text)
+
+    def test_bank_leaderboard_shows_shared_vault_balances_and_owners(self):
+        view = BankLeaderboardView(
+            [BankLeaderboardEntry(self.bank, 4)]
+        )
+        text = "\n".join(
+            child.content
+            for child in view.children[0].children
+            if hasattr(child, "content")
+        )
+        self.assertIn("Golden Fish", text)
+        self.assertIn("1,250.50", text)
+        self.assertIn("<@100>", text)
+        self.assertIn("4 members", text)
+        self.assertIn("shared vault balance", text)
+
+    def test_bank_leaderboard_command_is_registered(self):
+        self.assertEqual(bank_leaderboard.name, "bank-leaderboard")
+        self.assertIn(
+            "bank-leaderboard",
+            {command.name for command in bot.tree.get_commands()},
+        )
 
 
 class BankBannerCropTests(unittest.TestCase):

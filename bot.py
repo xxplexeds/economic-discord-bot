@@ -29,6 +29,8 @@ from challenges import (
     mark_challenge_published,
 )
 from banks import (
+    BankLeaderboardEntry,
+    BankMemberLeaderboardEntry,
     BankDetails,
     BankError,
     BankRequestOutcome,
@@ -39,6 +41,8 @@ from banks import (
     decide_bank_request,
     disband_bank,
     get_bank_details,
+    get_bank_leaderboard,
+    get_bank_member_leaderboard,
     get_owned_bank,
     initiate_bank_transfer,
     invite_to_bank,
@@ -1562,6 +1566,118 @@ def _bank_layout_view(
     return view
 
 
+class BankMembersLeaderboardView(discord.ui.LayoutView):
+    def __init__(
+        self,
+        *,
+        bank_name: str,
+        entries: list[BankMemberLeaderboardEntry],
+        total_count: int,
+    ) -> None:
+        super().__init__(timeout=None)
+        if not entries:
+            rankings = "No members are in this bank yet."
+        else:
+            medals = ["🥇", "🥈", "🥉"]
+            lines = []
+            for rank, entry in enumerate(entries, start=1):
+                member_id = entry.discord_user_id
+                balance = entry.total_balance
+                marker = medals[rank - 1] if rank <= 3 else f"**#{rank}**"
+                lines.append(f"{marker} <@{member_id}> — **{balance:,.2f} {FIHCOIN}**")
+            rankings = "\n".join(lines)
+            if total_count > len(entries):
+                rankings += f"\n-# Showing top {len(entries)} of {total_count:,} members"
+
+        self.add_item(
+            discord.ui.Container(
+                discord.ui.TextDisplay(
+                    f"## 🏆 {discord.utils.escape_markdown(bank_name)} Members Leaderboard"
+                ),
+                discord.ui.TextDisplay(
+                    "-# Ranked by combined personal wallet + bank balance"
+                ),
+                discord.ui.Separator(),
+                discord.ui.TextDisplay(rankings),
+                discord.ui.Separator(),
+                discord.ui.TextDisplay(f"{FIHCOIN} • Fihcoin • Bank members only"),
+                accent_colour=0xD4AF37,
+            )
+        )
+
+
+class BankMembersLeaderboardButton(discord.ui.Button):
+    def __init__(self, *, guild_id: int, bank_id: UUID, bank_name: str) -> None:
+        super().__init__(
+            label="Members leaderboard",
+            style=discord.ButtonStyle.secondary,
+        )
+        self.guild_id = guild_id
+        self.bank_id = bank_id
+        self.bank_name = bank_name
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        try:
+            entries, total_count = await get_bank_member_leaderboard(
+                self.guild_id,
+                self.bank_id,
+            )
+        except Exception:
+            logger.exception(
+                "Failed to retrieve bank member leaderboard for bank %s",
+                self.bank_id,
+            )
+            await interaction.followup.send(
+                "I couldn't retrieve this bank's member leaderboard right now.",
+                ephemeral=True,
+            )
+            return
+
+        await interaction.followup.send(
+            view=BankMembersLeaderboardView(
+                bank_name=self.bank_name,
+                entries=entries,
+                total_count=total_count,
+            ),
+            ephemeral=True,
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
+
+
+class BankLeaderboardView(discord.ui.LayoutView):
+    def __init__(self, entries: list[BankLeaderboardEntry]) -> None:
+        super().__init__(timeout=None)
+        if not entries:
+            rankings = "No banks have been created in this server yet."
+        else:
+            medals = ["🥇", "🥈", "🥉"]
+            lines = []
+            for rank, entry in enumerate(entries, start=1):
+                bank = entry.bank
+                marker = medals[rank - 1] if rank <= 3 else f"**#{rank}**"
+                lines.append(
+                    f"{marker} **{discord.utils.escape_markdown(bank.name)}** — "
+                    f"**{bank.balance:,.2f} {FIHCOIN}** "
+                    f"· <@{bank.owner_discord_id}> · {entry.member_count:,} members"
+                )
+            rankings = "\n".join(lines)
+
+        self.add_item(
+            discord.ui.Container(
+                discord.ui.TextDisplay("## 🏆 Top 25 Banks"),
+                discord.ui.TextDisplay(
+                    "-# Ranked by shared vault balance • Server-specific"
+                ),
+                discord.ui.Separator(),
+                discord.ui.TextDisplay(rankings),
+                discord.ui.Separator(),
+                discord.ui.TextDisplay(f"{FIHCOIN} • Fihcoin"),
+                accent_colour=0xD4AF37,
+            )
+        )
+
+
 def bank_details_view(guild: discord.Guild, details: BankDetails) -> discord.ui.LayoutView:
     bank = details.bank
     capacity = bank_capacity(bank.upgrade_level)
@@ -1582,7 +1698,7 @@ def bank_details_view(guild: discord.Guild, details: BankDetails) -> discord.ui.
         f"{capacity:,.2f} {FIHCOIN}\n"
         f"**Storage level:** {bank.upgrade_level}"
     )
-    return _bank_layout_view(
+    view = _bank_layout_view(
         (
             f"## 🏰 {discord.utils.escape_markdown(bank.name)}\n"
             f"-# {discord.utils.escape_markdown(guild.name)}"
@@ -1592,6 +1708,16 @@ def bank_details_view(guild: discord.Guild, details: BankDetails) -> discord.ui.
         logo_url=_bank_profile_image_url(bank, "logo"),
         footer="Banks are server-specific",
     )
+    view.add_item(
+        discord.ui.ActionRow(
+            BankMembersLeaderboardButton(
+                guild_id=bank.guild_id,
+                bank_id=bank.id,
+                bank_name=bank.name,
+            )
+        )
+    )
+    return view
 
 
 def _bank_profile_image_url(
@@ -2600,6 +2726,38 @@ async def bank_leave(interaction: discord.Interaction) -> None:
         return
     await interaction.followup.send(
         f"You left **{discord.utils.escape_markdown(bank_name)}**."
+    )
+
+
+@bot.tree.command(
+    name="bank-leaderboard",
+    description="View the top 25 banks by shared vault balance.",
+)
+@app_commands.guild_only()
+async def bank_leaderboard(interaction: discord.Interaction) -> None:
+    if interaction.guild is None:
+        await interaction.response.send_message(
+            "Bank leaderboards are only available in a server.",
+            ephemeral=True,
+        )
+        return
+
+    await interaction.response.defer(thinking=True)
+    try:
+        entries = await get_bank_leaderboard(interaction.guild.id, limit=25)
+    except Exception:
+        logger.exception(
+            "Failed to retrieve bank leaderboard for guild %s",
+            interaction.guild.id,
+        )
+        await interaction.followup.send(
+            "I couldn't retrieve the bank leaderboard right now. Please try again."
+        )
+        return
+
+    await interaction.followup.send(
+        view=BankLeaderboardView(entries),
+        allowed_mentions=discord.AllowedMentions.none(),
     )
 
 
