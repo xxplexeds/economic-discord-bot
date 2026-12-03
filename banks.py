@@ -502,6 +502,32 @@ class BankLeaderboardEntry(NamedTuple):
     member_count: int
 
 
+async def search_banks_by_name(
+    guild_id: int,
+    query: str,
+    *,
+    limit: int = 25,
+) -> list[Bank]:
+    normalized_query = unicodedata.normalize("NFKC", query).strip().casefold()
+    if not normalized_query:
+        return []
+    async with session_scope() as session:
+        result = await session.scalars(
+            select(Bank)
+            .where(
+                Bank.guild_id == guild_id,
+                Bank.normalized_name.contains(normalized_query, autoescape=True),
+            )
+            .order_by(
+                Bank.normalized_name.startswith(normalized_query).desc(),
+                Bank.normalized_name.asc(),
+                Bank.id.asc(),
+            )
+            .limit(max(1, min(limit, 25)))
+        )
+        return list(result.all())
+
+
 async def get_bank_details(
     guild_id: int,
     viewer_discord_id: int,
@@ -611,6 +637,37 @@ async def get_bank_leaderboard(
             BankLeaderboardEntry(bank, int(count))
             for bank, count in result.all()
         ]
+
+
+async def get_bank_directory_page(
+    guild_id: int,
+    *,
+    limit: int = 10,
+    offset: int = 0,
+) -> tuple[list[BankLeaderboardEntry], int]:
+    safe_limit = max(1, min(limit, 25))
+    safe_offset = max(0, offset)
+    async with session_scope() as session:
+        total_count = await session.scalar(
+            select(func.count(Bank.id)).where(Bank.guild_id == guild_id)
+        )
+        member_count = func.count(BankMembership.id)
+        result = await session.execute(
+            select(Bank, member_count.label("member_count"))
+            .outerjoin(BankMembership, BankMembership.bank_id == Bank.id)
+            .where(Bank.guild_id == guild_id)
+            .group_by(Bank.id)
+            .order_by(Bank.normalized_name.asc(), Bank.id.asc())
+            .limit(safe_limit)
+            .offset(safe_offset)
+        )
+        return (
+            [
+                BankLeaderboardEntry(bank, int(count))
+                for bank, count in result.all()
+            ],
+            int(total_count or 0),
+        )
 
 
 async def _wallet_account(session, guild_id: int, discord_user_id: int) -> Account:

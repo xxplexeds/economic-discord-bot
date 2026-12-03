@@ -29,6 +29,7 @@ from challenges import (
     mark_challenge_published,
 )
 from banks import (
+    get_bank_directory_page,
     BankLeaderboardEntry,
     BankMemberLeaderboardEntry,
     BankDetails,
@@ -51,6 +52,7 @@ from banks import (
     next_bank_upgrade,
     pending_bank_request_ids,
     respond_to_bank_invite,
+    search_banks_by_name,
     transfer_bank_ownership,
     update_bank_profile,
 )
@@ -1607,16 +1609,30 @@ class BankMembersLeaderboardView(discord.ui.LayoutView):
 
 
 class BankMembersLeaderboardButton(discord.ui.Button):
-    def __init__(self, *, guild_id: int, bank_id: UUID, bank_name: str) -> None:
+    def __init__(
+        self,
+        *,
+        requester_id: int,
+        guild_id: int,
+        bank_id: UUID,
+        bank_name: str,
+    ) -> None:
         super().__init__(
             label="Members leaderboard",
             style=discord.ButtonStyle.secondary,
         )
+        self.requester_id = requester_id
         self.guild_id = guild_id
         self.bank_id = bank_id
         self.bank_name = bank_name
 
     async def callback(self, interaction: discord.Interaction) -> None:
+        if interaction.user.id != self.requester_id:
+            await interaction.response.send_message(
+                "This bank view isn't yours. Use `/bank view` yourself to open it.",
+                ephemeral=True,
+            )
+            return
         await interaction.response.defer(ephemeral=True, thinking=True)
         try:
             entries, total_count = await get_bank_member_leaderboard(
@@ -1678,7 +1694,135 @@ class BankLeaderboardView(discord.ui.LayoutView):
         )
 
 
-def bank_details_view(guild: discord.Guild, details: BankDetails) -> discord.ui.LayoutView:
+class BankDirectoryPageButton(discord.ui.Button):
+    def __init__(
+        self,
+        directory_view: "BankDirectoryView",
+        *,
+        direction: int,
+        disabled: bool,
+    ) -> None:
+        super().__init__(
+            label="Previous" if direction < 0 else "Next",
+            style=discord.ButtonStyle.secondary,
+            disabled=disabled,
+        )
+        self.directory_view = directory_view
+        self.direction = direction
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        await self.directory_view.navigate(
+            interaction,
+            self.directory_view.current_page + self.direction,
+        )
+
+
+class BankDirectoryView(discord.ui.LayoutView):
+    page_size = 10
+
+    def __init__(
+        self,
+        *,
+        guild_id: int,
+        guild_name: str,
+        requester_id: int,
+        entries: list[BankLeaderboardEntry],
+        total_count: int,
+    ) -> None:
+        super().__init__(timeout=900)
+        self.guild_id = guild_id
+        self.guild_name = guild_name
+        self.requester_id = requester_id
+        self.entries = entries
+        self.total_count = total_count
+        self.current_page = 1
+        self.total_pages = max(1, (total_count + self.page_size - 1) // self.page_size)
+        self._render()
+
+    def _render(self) -> None:
+        self.clear_items()
+        if not self.entries:
+            rows = "No banks have been created in this server yet."
+        else:
+            rows = "\n".join(
+                f"**{discord.utils.escape_markdown(entry.bank.name)}** — "
+                f"**{entry.bank.balance:,.2f} {FIHCOIN}** "
+                f"· <@{entry.bank.owner_discord_id}> · {entry.member_count:,} members"
+                for entry in self.entries
+            )
+        self.add_item(
+            discord.ui.Container(
+                discord.ui.TextDisplay(
+                    f"## 🏰 Banks in {discord.utils.escape_markdown(self.guild_name)}"
+                ),
+                discord.ui.TextDisplay("-# Sorted by bank name"),
+                discord.ui.Separator(),
+                discord.ui.TextDisplay(rows),
+                discord.ui.Separator(),
+                discord.ui.TextDisplay(
+                    f"-# Page {self.current_page} of {self.total_pages}"
+                    f" • {self.total_count:,} total banks"
+                ),
+                accent_colour=0xD4AF37,
+            )
+        )
+        self.add_item(
+            discord.ui.ActionRow(
+                BankDirectoryPageButton(
+                    self,
+                    direction=-1,
+                    disabled=self.current_page <= 1,
+                ),
+                BankDirectoryPageButton(
+                    self,
+                    direction=1,
+                    disabled=self.current_page >= self.total_pages,
+                ),
+            )
+        )
+
+    async def navigate(self, interaction: discord.Interaction, page: int) -> None:
+        if interaction.user.id != self.requester_id:
+            await interaction.response.send_message(
+                "This bank list isn't yours. Use `/view-allbank` yourself to open it.",
+                ephemeral=True,
+            )
+            return
+        target_page = max(1, min(page, self.total_pages))
+        try:
+            entries, total_count = await get_bank_directory_page(
+                self.guild_id,
+                limit=self.page_size,
+                offset=(target_page - 1) * self.page_size,
+            )
+        except Exception:
+            logger.exception(
+                "Failed to load bank directory page %s for guild %s",
+                target_page,
+                self.guild_id,
+            )
+            await interaction.response.send_message(
+                "I couldn't load that bank list page. Please try again.",
+                ephemeral=True,
+            )
+            return
+        self.entries = entries
+        self.total_count = total_count
+        self.current_page = target_page
+        self.total_pages = max(1, (total_count + self.page_size - 1) // self.page_size)
+        self._render()
+        await interaction.response.edit_message(
+            view=self,
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
+
+
+def bank_details_view(
+    guild: discord.Guild,
+    details: BankDetails,
+    *,
+    requester_id: int,
+) -> discord.ui.LayoutView:
     bank = details.bank
     capacity = bank_capacity(bank.upgrade_level)
     member_mentions = [f"<@{member_id}>" for member_id in details.member_discord_ids]
@@ -1711,6 +1855,7 @@ def bank_details_view(guild: discord.Guild, details: BankDetails) -> discord.ui.
     view.add_item(
         discord.ui.ActionRow(
             BankMembersLeaderboardButton(
+                requester_id=requester_id,
                 guild_id=bank.guild_id,
                 bank_id=bank.id,
                 bank_name=bank.name,
@@ -2442,9 +2587,30 @@ async def bank_decline(interaction: discord.Interaction, bank_name: str) -> None
     await _bank_invite_decision(interaction, bank_name, accept=False)
 
 
+async def _bank_name_autocomplete(
+    interaction: discord.Interaction,
+    current: str,
+) -> list[app_commands.Choice[str]]:
+    if interaction.guild is None:
+        return []
+    try:
+        matches = await search_banks_by_name(interaction.guild.id, current)
+    except Exception:
+        logger.exception(
+            "Failed to search bank names for guild %s",
+            interaction.guild.id,
+        )
+        return []
+    return [
+        app_commands.Choice(name=bank.name, value=bank.name)
+        for bank in matches
+    ]
+
+
 @bank_group.command(name="view", description="View your bank or look up a bank by name.")
 @app_commands.guild_only()
 @app_commands.describe(bank_name="Optional bank name to look up.")
+@app_commands.autocomplete(bank_name=_bank_name_autocomplete)
 async def bank_view(
     interaction: discord.Interaction,
     bank_name: Optional[str] = None,
@@ -2455,6 +2621,26 @@ async def bank_view(
     await interaction.response.defer(thinking=True)
     try:
         details = await get_bank_details(interaction.guild.id, interaction.user.id, bank_name)
+        if details is None and bank_name:
+            matches = await search_banks_by_name(interaction.guild.id, bank_name)
+            if len(matches) == 1:
+                details = await get_bank_details(
+                    interaction.guild.id,
+                    interaction.user.id,
+                    matches[0].name,
+                )
+            elif matches:
+                match_list = "\n".join(
+                    f"• **{discord.utils.escape_markdown(bank.name)}**"
+                    for bank in matches
+                )
+                await interaction.followup.send(
+                    "Several banks match that name. Choose one from the command's "
+                    f"autocomplete suggestions:\n{match_list}",
+                    ephemeral=True,
+                    allowed_mentions=discord.AllowedMentions.none(),
+                )
+                return
     except BankError as error:
         await interaction.followup.send(str(error))
         return
@@ -2471,7 +2657,11 @@ async def bank_view(
         await interaction.followup.send(message)
         return
     await interaction.followup.send(
-        view=bank_details_view(interaction.guild, details),
+        view=bank_details_view(
+            interaction.guild,
+            details,
+            requester_id=interaction.user.id,
+        ),
         allowed_mentions=discord.AllowedMentions.none(),
     )
 
@@ -2757,6 +2947,49 @@ async def bank_leaderboard(interaction: discord.Interaction) -> None:
 
     await interaction.followup.send(
         view=BankLeaderboardView(entries),
+        allowed_mentions=discord.AllowedMentions.none(),
+    )
+
+
+@bot.tree.command(
+    name="view-allbank",
+    description="Browse all banks in this server.",
+)
+@app_commands.guild_only()
+async def view_all_banks(interaction: discord.Interaction) -> None:
+    if interaction.guild is None:
+        await interaction.response.send_message(
+            "Banks are only available in a server.",
+            ephemeral=True,
+        )
+        return
+
+    await interaction.response.defer(thinking=True)
+    try:
+        entries, total_count = await get_bank_directory_page(
+            interaction.guild.id,
+            limit=BankDirectoryView.page_size,
+            offset=0,
+        )
+    except Exception:
+        logger.exception(
+            "Failed to retrieve bank directory for guild %s",
+            interaction.guild.id,
+        )
+        await interaction.followup.send(
+            "I couldn't retrieve the bank list right now. Please try again."
+        )
+        return
+
+    view = BankDirectoryView(
+        guild_id=interaction.guild.id,
+        guild_name=interaction.guild.name,
+        requester_id=interaction.user.id,
+        entries=entries,
+        total_count=total_count,
+    )
+    await interaction.followup.send(
+        view=view,
         allowed_mentions=discord.AllowedMentions.none(),
     )
 

@@ -33,6 +33,12 @@ separate from members' personal bank accounts.
   in the server, including its description, images, vault balance, capacity,
   and storage level. Its **Members leaderboard** button privately ranks up to
   25 bank members by their combined personal wallet and personal bank balance.
+  Only the member who ran `/bank view` can use its button. Bank names support
+  partial autocomplete; if a partial name matches multiple banks, select the
+  intended result from the suggestions.
+- `/view-allbank` lists all server banks, sorted by name and paginated, with
+  their shared vault balance, owner, and member count. Only the person who ran
+  the command can use its page controls.
 - `/bank-leaderboard` shows the server's top 25 banks, ranked by shared vault
   balance, with each bank's owner and member count.
 - `/bank deposit amount` and `/bank withdraw amount` move currency between a
