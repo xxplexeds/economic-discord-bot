@@ -1,10 +1,11 @@
 from io import BytesIO
+import asyncio
 import os
 import unittest
 from decimal import Decimal
 from types import SimpleNamespace
 from uuid import uuid4
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import discord
 from PIL import Image, ImageSequence
@@ -12,11 +13,15 @@ from PIL import Image, ImageSequence
 from banks import BankDetails, BankLeaderboardEntry, BankMemberLeaderboardEntry
 from bot import (
     BankLeaderboardView,
+    BankDirectoryView,
+    BankMembersLeaderboardButton,
     BankMembersLeaderboardView,
     _bank_profile_image_url,
     bank_details_view,
     bank_leaderboard,
     bot,
+    bank_group,
+    view_all_banks,
 )
 from bank_images import center_crop_bank_banner
 from models import Bank
@@ -38,12 +43,50 @@ class BankLeaderboardTests(unittest.TestCase):
         view = bank_details_view(
             SimpleNamespace(name="Test Server"),
             BankDetails(self.bank, [100, 200], 2),
+            requester_id=123,
         )
         action_row = next(
             child for child in view.children if isinstance(child, discord.ui.ActionRow)
         )
         self.assertEqual(action_row.children[0].label, "Members leaderboard")
         self.assertIsInstance(view, discord.ui.LayoutView)
+
+    def test_bank_view_button_is_only_usable_by_the_command_invoker(self):
+        interaction = SimpleNamespace(
+            user=SimpleNamespace(id=456),
+            response=SimpleNamespace(send_message=AsyncMock()),
+        )
+        button = BankMembersLeaderboardButton(
+            requester_id=123,
+            guild_id=1,
+            bank_id=self.bank.id,
+            bank_name=self.bank.name,
+        )
+
+        asyncio.run(button.callback(interaction))
+
+        interaction.response.send_message.assert_awaited_once()
+        self.assertIn("Use `/bank view` yourself", interaction.response.send_message.await_args.args[0])
+        self.assertTrue(interaction.response.send_message.await_args.kwargs["ephemeral"])
+
+    def test_all_banks_navigation_is_only_usable_by_the_command_invoker(self):
+        directory = BankDirectoryView(
+            guild_id=1,
+            guild_name="Test Server",
+            requester_id=123,
+            entries=[],
+            total_count=0,
+        )
+        interaction = SimpleNamespace(
+            user=SimpleNamespace(id=456),
+            response=SimpleNamespace(send_message=AsyncMock()),
+        )
+
+        asyncio.run(directory.navigate(interaction, 2))
+
+        interaction.response.send_message.assert_awaited_once()
+        self.assertIn("Use `/view-allbank` yourself", interaction.response.send_message.await_args.args[0])
+        self.assertTrue(interaction.response.send_message.await_args.kwargs["ephemeral"])
 
     def test_members_leaderboard_mentions_ranked_members_and_balances(self):
         view = BankMembersLeaderboardView(
@@ -86,6 +129,13 @@ class BankLeaderboardTests(unittest.TestCase):
             "bank-leaderboard",
             {command.name for command in bot.tree.get_commands()},
         )
+
+    def test_bank_directory_and_partial_bank_autocomplete_are_registered(self):
+        self.assertEqual(view_all_banks.name, "view-allbank")
+        self.assertIn("view-allbank", {command.name for command in bot.tree.get_commands()})
+        bank_view_command = bank_group.get_command("view")
+        options = bank_view_command.to_dict(bot.tree)["options"]
+        self.assertTrue(options[0]["autocomplete"])
 
 
 class BankBannerCropTests(unittest.TestCase):
