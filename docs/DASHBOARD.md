@@ -1,7 +1,7 @@
 # Fihcoin Dashboard
 
-The Next.js dashboard includes a member profile, wallet and personal-bank
-balances, transaction history, bank profile creation and management, and an
+The Next.js dashboard includes a member profile, wallet balance, transaction
+history, bank profile creation and management, and an
 administrator console with server overview, member lookup, audited exact-balance
 setting, bank membership reassignment, and balance-command role access control.
 The dashboard uses the same PostgreSQL tables as the Discord bot.

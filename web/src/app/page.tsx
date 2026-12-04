@@ -14,7 +14,7 @@ type Auth = {
 
 type Dashboard = {
   user: { id: string; name: string; username: string; avatar_url: string | null };
-  balances: { wallet: string; bank: string; total: string };
+  wallet: string;
   rank: number;
   account_created_at: string;
   transaction_count: number;
@@ -35,7 +35,6 @@ type TransactionPage = { items: Transaction[]; total: number; limit: number; off
 type AdminOverview = {
   members: number;
   wallet_total: string;
-  bank_total: string;
   shared_bank_total: string;
   circulation: string;
   transactions_24h: number;
@@ -48,8 +47,6 @@ type AdminMember = {
   username: string;
   avatar_url: string | null;
   wallet: string;
-  bank: string;
-  total: string;
   has_profile: boolean;
   bank_id: string | null;
   bank_name: string | null;
@@ -221,7 +218,6 @@ export default function Home() {
   const [memberShopPurchasesError, setMemberShopPurchasesError] = useState("");
   const [removingPurchaseId, setRemovingPurchaseId] = useState<string | null>(null);
   const [selectedBankId, setSelectedBankId] = useState("");
-  const [accountType, setAccountType] = useState<"wallet" | "bank">("wallet");
   const [balance, setBalance] = useState("");
   const [reason, setReason] = useState("");
   const [pageOffset, setPageOffset] = useState(0);
@@ -433,7 +429,6 @@ export default function Home() {
   function selectAdminMember(member: AdminMember) {
     setSelected(member);
     setBalance(member.wallet);
-    setAccountType("wallet");
     setSelectedBankId(member.bank_id || "");
     setMemberShopPurchases([]);
     setMemberShopPurchasesError("");
@@ -517,7 +512,7 @@ export default function Home() {
     setError("");
     setNotice("");
     try {
-      if (!window.confirm(`Set ${selected.name}'s ${accountType} balance to ${money(balance)}? This replaces the current balance and is recorded in the audit log.`)) {
+      if (!window.confirm(`Set ${selected.name}'s wallet balance to ${money(balance)}? This replaces the current balance and is recorded in the audit log.`)) {
         return;
       }
       const result = await apiRequest<{ balance: string; account_type: string }>(
@@ -525,10 +520,10 @@ export default function Home() {
         {
           method: "POST",
           headers: { "X-CSRF-Token": auth.csrf_token },
-          body: JSON.stringify({ account_type: accountType, balance, reason }),
+          body: JSON.stringify({ account_type: "wallet", balance, reason }),
         },
       );
-      setNotice(`${selected.name}'s ${result.account_type} balance is now ${money(result.balance)}.`);
+      setNotice(`${selected.name}'s wallet balance is now ${money(result.balance)}.`);
       setBalance("");
       setReason("");
       const refreshed = await apiRequest<{ items: AdminMember[] }>(
@@ -611,7 +606,7 @@ export default function Home() {
     if (!auth || !selected || !selectedBankId) return;
     const selectedBank = banks.find((bank) => bank.id === selectedBankId);
     if (!selectedBank) return;
-    if (!window.confirm(`Move ${selected.name} to ${selectedBank.name}? Their personal balances and bank vault balances will not change.`)) return;
+    if (!window.confirm(`Move ${selected.name} to ${selectedBank.name}? Their wallet balance and bank vault balances will not change.`)) return;
     setSaving(true);
     setError("");
     setNotice("");
@@ -1054,25 +1049,15 @@ export default function Home() {
         {notice && <div className="alert success page-alert">{notice}</div>}
 
         <section id="overview" className="welcome-row">
-          <div><p className="eyebrow">YOUR FIHCOIN PROFILE</p><h1>Good to see you, {dashboard.user.name.split(" ")[0]}.</h1><p className="muted">A clear view of your accounts and activity.</p></div>
+          <div><p className="eyebrow">YOUR FIHCOIN PROFILE</p><h1>Good to see you, {dashboard.user.name.split(" ")[0]}.</h1><p className="muted">A clear view of your wallet and activity.</p></div>
           <div className="rank-pill"><span>♧</span><div><small>SERVER RANK</small><strong>#{dashboard.rank}</strong></div></div>
         </section>
 
         <section className="balance-grid">
           <article className="balance-card featured">
-            <div className="card-top"><span className="balance-icon">◉</span><span className="card-caption">TOTAL BALANCE</span><span className="card-dot" /></div>
-            <strong className="balance-amount">{money(dashboard.balances.total)}</strong>
-            <div className="balance-foot"><span>Wallet + personal bank</span><span className="balance-symbol">FC</span></div>
-          </article>
-          <article className="balance-card">
-            <div className="card-top"><span className="balance-icon wallet-icon">↗</span><span className="card-caption">WALLET</span></div>
-            <strong className="balance-amount">{money(dashboard.balances.wallet)}</strong>
-            <div className="balance-foot"><span>Ready to spend</span><span className="mini-line green" /></div>
-          </article>
-          <article className="balance-card">
-            <div className="card-top"><span className="balance-icon bank-icon">▤</span><span className="card-caption">PERSONAL BANK</span></div>
-            <strong className="balance-amount">{money(dashboard.balances.bank)}</strong>
-            <div className="balance-foot"><span>Stored securely</span><span className="mini-line blue" /></div>
+            <div className="card-top"><span className="balance-icon wallet-icon">↗</span><span className="card-caption">YOUR WALLET</span><span className="card-dot" /></div>
+            <strong className="balance-amount">{money(dashboard.wallet)}</strong>
+            <div className="balance-foot"><span>Ready to spend</span><span className="balance-symbol">FC</span></div>
           </article>
         </section>
 
@@ -1089,7 +1074,7 @@ export default function Home() {
           <article className="panel activity-summary">
             <div className="panel-heading"><div><p className="eyebrow">ACTIVITY</p><h3>Economy snapshot</h3></div><span className="panel-symbol">⌁</span></div>
             <div className="snapshot-total">{dashboard.transaction_count.toLocaleString()}<span> total transactions</span></div>
-            <p className="muted">Your balance is shared between your wallet and personal bank account.</p>
+            <p className="muted">Your wallet is your Fihcoin balance. Shared bank vaults are managed separately.</p>
             <a className="text-link" href="#activity">View transaction history <span>→</span></a>
           </article>
         </section>
@@ -1149,38 +1134,31 @@ export default function Home() {
           <div className="section-title"><div><p className="eyebrow">SERVER MANAGEMENT</p><h2>Admin console</h2></div><span className="admin-badge">ADMIN ACCESS</span></div>
           {overview && <div className="admin-stats">
             <article><span>REGISTERED MEMBERS</span><strong>{overview.members.toLocaleString()}</strong><small>Players with economy profiles</small></article>
-            <article><span>TOTAL CIRCULATION</span><strong>{money(overview.circulation)}</strong><small>Wallets, personal banks, and shared vaults</small></article>
+            <article><span>TOTAL CIRCULATION</span><strong>{money(overview.circulation)}</strong><small>Member wallets and shared vaults</small></article>
             <article><span>SHARED BANK VAULTS</span><strong>{money(overview.shared_bank_total)}</strong><small>Funds held in shared banks</small></article>
             <article><span>TRANSACTIONS · 24H</span><strong>{overview.transactions_24h.toLocaleString()}</strong><small>{money(overview.volume_24h)} transaction volume</small></article>
           </div>}
           <article className="panel lookup-panel">
             <div className="panel-heading"><div><p className="eyebrow">MEMBER TOOLS</p><h3>Member lookup</h3></div><span className="panel-symbol">⌕</span></div>
-            <p className="muted">Search current server members by name or Discord ID. You can set an exact wallet or personal bank balance.</p>
+            <p className="muted">Search current server members by name or Discord ID. You can set an exact wallet balance.</p>
             <form className="search-form" onSubmit={(event) => void searchMembers(event)}>
               <span>⌕</span><input value={search} onChange={(event) => setSearch(event.target.value)} minLength={2} placeholder="Search a name or Discord ID..." required /><button className="button primary" type="submit">Search</button>
             </form>
             {members.length > 0 && <div className="member-results">{members.map((member) => <button key={member.id} className={`member-row ${selected?.id === member.id ? "selected" : ""}`} onClick={() => selectAdminMember(member)}>
               {member.avatar_url ? <img src={member.avatar_url} alt="" /> : <span className="avatar-fallback">{member.name.slice(0, 1).toUpperCase()}</span>}
               <span className="member-name"><strong>{member.name}</strong><small>{member.username} · {member.id}{member.bank_name ? ` · ${member.bank_name}` : " · no bank"}</small></span>
-              <span className="member-balance">{money(member.total)}<small>total balance</small></span>
+              <span className="member-balance">{money(member.wallet)}<small>wallet</small></span>
               <span className="chevron">›</span>
             </button>)}</div>}
             {selected && <form className="balance-form" onSubmit={(event) => void setExactBalance(event)}>
               <div className="form-heading"><div><p className="eyebrow">SET EXACT BALANCE</p><h4>{selected.name}</h4></div><button className="icon-button" type="button" aria-label="Close member selection" onClick={() => setSelected(null)}>×</button></div>
-              <div className="form-grid">
-                <label>Account<select value={accountType} onChange={(event) => {
-                  const selectedType = event.target.value as "wallet" | "bank";
-                  setAccountType(selectedType);
-                  setBalance(selectedType === "wallet" ? selected.wallet : selected.bank);
-                }}><option value="wallet">Wallet</option><option value="bank">Personal bank</option></select></label>
-                <label>New balance <span className="input-suffix">FC</span><input type="number" min="0" max="999999999999999999.99" step="0.01" value={balance} onChange={(event) => setBalance(event.target.value)} required /></label>
-              </div>
+              <label>New wallet balance <span className="input-suffix">FC</span><input type="number" min="0" max="999999999999999999.99" step="0.01" value={balance} onChange={(event) => setBalance(event.target.value)} required /></label>
               <label>Reason for this adjustment<input value={reason} onChange={(event) => setReason(event.target.value)} minLength={1} maxLength={500} placeholder="Required for the audit log" required /></label>
-              <div className="form-actions"><span>Previous: {money(accountType === "wallet" ? selected.wallet : selected.bank)}</span><button className="button primary" type="submit" disabled={saving}>{saving ? "Saving..." : "Set balance"}</button></div>
+              <div className="form-actions"><span>Previous: {money(selected.wallet)}</span><button className="button primary" type="submit" disabled={saving}>{saving ? "Saving..." : "Set balance"}</button></div>
             </form>}
             {selected && <form className="balance-form bank-switch-form" onSubmit={(event) => void reassignBank(event)}>
               <div className="form-heading"><div><p className="eyebrow">BANK MEMBERSHIP</p><h4>Move {selected.name}</h4></div></div>
-              <p className="muted">Admin-only reassignment. Personal balances and shared vault funds are unchanged; the member will be notified by Discord DM.</p>
+              <p className="muted">Admin-only reassignment. Wallets and shared vault funds are unchanged; the member will be notified by Discord DM.</p>
               <label>Destination bank<select value={selectedBankId} onChange={(event) => setSelectedBankId(event.target.value)} required>
                 <option value="">Choose a bank</option>
                 {banks.map((bank) => <option key={bank.id} value={bank.id}>{bank.name} · {bank.member_count} members</option>)}

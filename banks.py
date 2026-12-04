@@ -600,7 +600,7 @@ async def get_bank_member_leaderboard(
             .where(
                 BankMembership.guild_id == guild_id,
                 BankMembership.bank_id == bank_id,
-                (Account.id.is_(None)) | (Account.account_type.in_(("wallet", "bank"))),
+                (Account.id.is_(None)) | (Account.account_type == "wallet"),
             )
             .group_by(BankMembership.discord_user_id)
             .order_by(

@@ -185,20 +185,13 @@ class EconomyProfileView(discord.ui.LayoutView):
         description: str,
         avatar_url: str,
         footer: str = f"{FIHCOIN} • Fihcoin • Fish Coin",
-        balance_sections: tuple[str, str, str] | None = None,
+        balance_section: str | None = None,
         description_sections: tuple[str, str] | None = None,
     ) -> None:
         super().__init__(timeout=None)
-        if balance_sections is not None:
+        if balance_section is not None:
             profile_content = discord.ui.TextDisplay(f"## {heading}")
-            wallet_section, bank_section, total_section = balance_sections
-            content = [
-                discord.ui.TextDisplay(wallet_section),
-                discord.ui.Separator(),
-                discord.ui.TextDisplay(bank_section),
-                discord.ui.Separator(),
-                discord.ui.TextDisplay(total_section),
-            ]
+            content = [discord.ui.TextDisplay(balance_section)]
         elif description_sections is not None:
             profile_content = discord.ui.TextDisplay(f"## {heading}")
             intro_section, details_section = description_sections
@@ -711,7 +704,7 @@ class LeaderboardView(discord.ui.LayoutView):
         self.add_item(
             discord.ui.Container(
                 profile,
-                discord.ui.TextDisplay("-# Ranked by combined wallet + bank balance"),
+                discord.ui.TextDisplay("-# Ranked by wallet balance"),
                 discord.ui.Separator(),
                 discord.ui.TextDisplay(rankings),
                 discord.ui.Separator(),
@@ -1614,7 +1607,7 @@ class BankMembersLeaderboardView(discord.ui.LayoutView):
                     f"## 🏆 {discord.utils.escape_markdown(bank_name)} Members Leaderboard"
                 ),
                 discord.ui.TextDisplay(
-                    "-# Ranked by combined personal wallet + bank balance"
+                    "-# Ranked by wallet balance"
                 ),
                 discord.ui.Separator(),
                 discord.ui.TextDisplay(rankings),
@@ -3064,7 +3057,6 @@ class AdminBalanceAdjustmentView(discord.ui.LayoutView):
         actor_id: int,
         member: discord.Member,
         amount: Decimal,
-        account_type: str,
         previous: Decimal,
         updated: Decimal,
         reason: str,
@@ -3079,7 +3071,6 @@ class AdminBalanceAdjustmentView(discord.ui.LayoutView):
                     f"**Member:** <@{member.id}>\n"
                     f"**Changed by:** <@{actor_id}>\n"
                     f"**Amount:** **{amount:,.2f} {FIHCOIN}**\n"
-                    f"**Account:** {account_type.title()}\n"
                     f"**Previous balance:** {previous:,.2f} {FIHCOIN}\n"
                     f"**New balance:** **{updated:,.2f} {FIHCOIN}**\n"
                     f"**Reason:** {discord.utils.escape_markdown(reason)}"
@@ -3108,7 +3099,6 @@ async def _run_admin_balance_command(
     interaction: discord.Interaction,
     member: discord.Member,
     amount_text: str,
-    account_type: str,
     reason: str,
     action: Literal["add", "subtract"],
 ) -> None:
@@ -3164,7 +3154,6 @@ async def _run_admin_balance_command(
             interaction.guild.id,
             requester.id,
             member.id,
-            account_type,
             amount,
             action,
             reason,
@@ -3202,7 +3191,6 @@ async def _run_admin_balance_command(
             actor_id=requester.id,
             member=member,
             amount=amount,
-            account_type=account_type,
             previous=previous,
             updated=updated,
             reason=reason,
@@ -3216,27 +3204,18 @@ async def _run_admin_balance_command(
 @app_commands.describe(
     member="The server member whose balance to increase.",
     amount="A positive amount with up to two decimal places.",
-    account_type="Choose wallet or personal bank.",
     reason="Required explanation saved in the audit log.",
-)
-@app_commands.choices(
-    account_type=[
-        app_commands.Choice(name="Wallet", value="wallet"),
-        app_commands.Choice(name="Personal bank", value="bank"),
-    ]
 )
 async def add_balance(
     interaction: discord.Interaction,
     member: discord.Member,
     amount: str,
-    account_type: app_commands.Choice[str],
     reason: str,
 ) -> None:
     await _run_admin_balance_command(
         interaction,
         member,
         amount,
-        account_type.value,
         reason,
         "add",
     )
@@ -3247,27 +3226,18 @@ async def add_balance(
 @app_commands.describe(
     member="The server member whose balance to decrease.",
     amount="A positive amount with up to two decimal places.",
-    account_type="Choose wallet or personal bank.",
     reason="Required explanation saved in the audit log.",
-)
-@app_commands.choices(
-    account_type=[
-        app_commands.Choice(name="Wallet", value="wallet"),
-        app_commands.Choice(name="Personal bank", value="bank"),
-    ]
 )
 async def subtract_balance(
     interaction: discord.Interaction,
     member: discord.Member,
     amount: str,
-    account_type: app_commands.Choice[str],
     reason: str,
 ) -> None:
     await _run_admin_balance_command(
         interaction,
         member,
         amount,
-        account_type.value,
         reason,
         "subtract",
     )
@@ -3758,7 +3728,7 @@ async def balance(
     await interaction.response.defer(thinking=True)
 
     try:
-        wallet, bank = await get_or_create_balances(
+        wallet = await get_or_create_balances(
             guild_id=interaction.guild.id,
             discord_user_id=target.id,
         )
@@ -3769,15 +3739,10 @@ async def balance(
         )
         return
 
-    total = wallet + bank
     view = EconomyProfileView(
         heading=f"{target.mention}'s Fihcoin Balance",
         description="",
-        balance_sections=(
-            f"**Wallet**\n{wallet:,.2f} {FIHCOIN}",
-            f"**Bank**\n{bank:,.2f} {FIHCOIN}",
-            f"**Total**\n**{total:,.2f} {FIHCOIN}**",
-        ),
+        balance_section=f"**Wallet:** **{wallet:,.2f} {FIHCOIN}**",
         avatar_url=target.display_avatar.url,
     )
     await interaction.followup.send(
@@ -3807,7 +3772,7 @@ async def profile(
     await interaction.response.defer(thinking=True)
 
     try:
-        wallet, bank, total, rank, created_at, transaction_count = await get_player_profile(
+        wallet, rank, created_at, transaction_count = await get_player_profile(
             guild_id=interaction.guild.id,
             discord_user_id=target.id,
         )
@@ -3829,9 +3794,7 @@ async def profile(
         description_sections=(
             f"**Member:** {target.mention}\n"
             f"**Account created:** {account_created}",
-            f"**Wallet:** {wallet:,.2f} {FIHCOIN}\n"
-            f"**Bank:** {bank:,.2f} {FIHCOIN}\n"
-            f"**Total:** **{total:,.2f} {FIHCOIN}**\n"
+            f"**Wallet:** **{wallet:,.2f} {FIHCOIN}**\n"
             f"**Leaderboard rank:** #{rank:,}\n"
             f"**Transactions:** {transaction_count:,}",
         ),
@@ -3846,7 +3809,7 @@ async def profile(
 
 @bot.tree.command(
     name="leaderboard",
-    description="View the top 10 members by their combined Fihcoin balance.",
+    description="View the top 10 members by their wallet balance.",
 )
 @app_commands.guild_only()
 async def leaderboard(interaction: discord.Interaction) -> None:

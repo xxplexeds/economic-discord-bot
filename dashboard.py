@@ -19,7 +19,7 @@ import aiohttp
 from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query, Request, Response, UploadFile, status
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, Field, field_validator
-from sqlalchemy import case, func, select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import load_only
@@ -800,7 +800,7 @@ async def _notify_bank_reassignment(
             json={
                 "content": (
                     f"An administrator moved your bank membership from **{old_bank}** "
-                    f"to **{new_bank_name}**. Your personal balances and both bank vaults "
+                    f"to **{new_bank_name}**. Your wallet balance and both bank vaults "
                     "were unchanged."
                 ),
                 "allowed_mentions": {"parse": []},
@@ -820,7 +820,7 @@ async def member_dashboard(
     context: MemberContext = Depends(get_member_context),
 ) -> dict[str, Any]:
     user = context.member.get("user", {})
-    wallet, bank, total, rank, created_at, transaction_count = await get_player_profile(
+    wallet, rank, created_at, transaction_count = await get_player_profile(
         context.session.guild_id,
         context.session.discord_user_id,
     )
@@ -831,11 +831,7 @@ async def member_dashboard(
             "username": user.get("username", "Discord member"),
             "avatar_url": _avatar_url(user),
         },
-        "balances": {
-            "wallet": str(wallet),
-            "bank": str(bank),
-            "total": str(total),
-        },
+        "wallet": str(wallet),
         "rank": rank,
         "account_created_at": created_at.isoformat(),
         "transaction_count": transaction_count,
@@ -1011,21 +1007,14 @@ async def admin_overview(
         player_count = await db.scalar(
             select(func.count(Player.id)).where(Player.guild_id == context.session.guild_id)
         )
-        totals = await db.execute(
-            select(
-                func.coalesce(
-                    func.sum(case((Account.account_type == "wallet", Account.balance), else_=0)),
-                    0,
-                ).label("wallet_total"),
-                func.coalesce(
-                    func.sum(case((Account.account_type == "bank", Account.balance), else_=0)),
-                    0,
-                ).label("bank_total"),
-            )
+        wallet_total = await db.scalar(
+            select(func.coalesce(func.sum(Account.balance), 0))
             .join(Player, Account.player_id == Player.id)
-            .where(Player.guild_id == context.session.guild_id)
+            .where(
+                Player.guild_id == context.session.guild_id,
+                Account.account_type == "wallet",
+            )
         )
-        wallet_total, bank_total = totals.one()
         shared_bank_total = await db.scalar(
             select(func.coalesce(func.sum(Bank.balance), 0)).where(
                 Bank.guild_id == context.session.guild_id
@@ -1062,9 +1051,8 @@ async def admin_overview(
     return {
         "members": int(player_count or 0),
         "wallet_total": str(wallet_total),
-        "bank_total": str(bank_total),
         "shared_bank_total": str(shared_bank_total or 0),
-        "circulation": str(wallet_total + bank_total + (shared_bank_total or 0)),
+        "circulation": str(wallet_total + (shared_bank_total or 0)),
         "transactions_24h": int(recent_count or 0),
         "volume_24h": str(recent_volume),
         "recent_transactions": recent_items,
@@ -2187,7 +2175,6 @@ async def search_guild_members(
             continue
         account_balances = balances.get(discord_user_id, {})
         wallet = account_balances.get("wallet", Decimal("0.00"))
-        bank = account_balances.get("bank", Decimal("0.00"))
         items.append(
             {
                 "id": str(discord_user_id),
@@ -2195,8 +2182,6 @@ async def search_guild_members(
                 "username": user.get("username", ""),
                 "avatar_url": _avatar_url(user),
                 "wallet": str(wallet),
-                "bank": str(bank),
-                "total": str(wallet + bank),
                 "has_profile": discord_user_id in player_by_user,
                 "bank_id": member_banks.get(discord_user_id, {}).get("id"),
                 "bank_name": member_banks.get(discord_user_id, {}).get("name"),
@@ -2413,7 +2398,7 @@ async def retry_member_shop_role_revocation(
 
 
 class BalanceSetRequest(BaseModel):
-    account_type: Literal["wallet", "bank"]
+    account_type: Literal["wallet"] = "wallet"
     balance: Decimal = Field(ge=0, max_digits=20, decimal_places=2)
     reason: str = Field(min_length=1, max_length=500)
 

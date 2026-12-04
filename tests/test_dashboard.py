@@ -113,6 +113,7 @@ class DashboardSecurityTests(unittest.TestCase):
         self.assertEqual(payload.reason, "correction")
         for invalid in (
             {"account_type": "wallet", "balance": "-1.00", "reason": "reason"},
+            {"account_type": "bank", "balance": "1.00", "reason": "reason"},
             {"account_type": "wallet", "balance": "1.001", "reason": "reason"},
             {"account_type": "wallet", "balance": "1.00", "reason": "   "},
         ):

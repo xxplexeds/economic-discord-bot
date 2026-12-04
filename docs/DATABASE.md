@@ -5,17 +5,18 @@ The first database foundation uses PostgreSQL through SQLAlchemy's async engine 
 ## Tables
 
 - `players`: one player record per Discord user per guild.
-- `accounts`: wallet and bank balances for each player. Each player can have one account of each type.
+- `accounts`: one wallet balance for each player.
+- `banks`: shared server-bank vaults, separate from player wallets.
 - `economy_transactions`: append-only records of economy operations, including sender, recipient, amount, fee, actor, and timestamp.
 - `daily_reward_claims`: one daily reward claim per member and UTC calendar date.
 - `shop_items`: guild-specific shop listings, prices, optional stock, and optional Discord role rewards.
 - `shop_inventory_items`: durable purchase records with item/price snapshots and role-fulfillment status.
 
-Balances use `NUMERIC(20, 2)`, not floating-point numbers. Database constraints reject negative balances, invalid account types, non-positive transaction amounts, and negative fees.
+Balances use `NUMERIC(20, 2)`, not floating-point numbers. Database constraints reject negative balances, non-wallet account types, non-positive transaction amounts, and negative fees.
 
 ## Startup behavior
 
-Both the bot and API verify the PostgreSQL connection and call SQLAlchemy `create_all` to create missing initial tables. This is a bootstrap for the first release, not a replacement for versioned migrations. Before schema changes are deployed to production, add and use Alembic migrations.
+Both the bot and API verify the PostgreSQL connection and call SQLAlchemy `create_all` to create missing initial tables. Startup also migrates legacy personal-bank balances into member wallets and removes the old account rows. This bootstrap is not a replacement for versioned migrations; use Alembic for future production schema changes.
 
 ## Railway variables
 

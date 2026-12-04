@@ -106,7 +106,7 @@ class BankLeaderboardTests(unittest.TestCase):
         self.assertIn("2,000.00", text)
         self.assertIn("<@200>", text)
         self.assertIn("125.50", text)
-        self.assertIn("combined personal wallet + bank", text)
+        self.assertIn("wallet balance", text)
 
     def test_bank_leaderboard_shows_shared_vault_balances_and_owners(self):
         view = BankLeaderboardView(

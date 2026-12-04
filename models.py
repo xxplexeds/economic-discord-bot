@@ -160,7 +160,7 @@ class Account(Base):
     __tablename__ = "accounts"
     __table_args__ = (
         UniqueConstraint("player_id", "account_type", name="uq_account_player_type"),
-        CheckConstraint("account_type IN ('wallet', 'bank')", name="ck_account_type"),
+        CheckConstraint("account_type = 'wallet'", name="ck_account_type"),
         CheckConstraint("balance >= 0", name="ck_account_nonnegative_balance"),
         Index("ix_accounts_player_id", "player_id"),
     )
