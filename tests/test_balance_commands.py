@@ -4,6 +4,7 @@ from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
+import discord
 from balance_access import (
     BALANCE_COMMAND_MANAGER_DISCORD_ID,
     can_manage_balance_command_roles,
@@ -11,9 +12,11 @@ from balance_access import (
     can_run_economy_test_commands,
 )
 from bot import (
+    AdminBalanceAdjustmentView,
     _ensure_economy_command_access,
     _parse_admin_adjustment_amount,
     _parse_gift_amount,
+    _run_admin_balance_command,
     add_balance,
     bot,
     daily_reward_command,
@@ -107,6 +110,80 @@ class BalanceCommandTests(unittest.TestCase):
         for value in ("0", "-1", "1.001", "NaN", "1e100"):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 _parse_admin_adjustment_amount(value)
+
+    def test_successful_admin_adjustment_is_public_components_v2(self):
+        response = SimpleNamespace(
+            send_message=AsyncMock(),
+            defer=AsyncMock(),
+        )
+        followup = SimpleNamespace(send=AsyncMock())
+        interaction = SimpleNamespace(
+            guild=SimpleNamespace(id=1),
+            user=SimpleNamespace(id=123, roles=[]),
+            response=response,
+            followup=followup,
+        )
+        member = SimpleNamespace(id=456, mention="<@456>")
+        with (
+            patch("bot.has_balance_command_access", new=AsyncMock(return_value=True)),
+            patch(
+                "bot.apply_admin_balance_adjustment",
+                new=AsyncMock(return_value=(Decimal("10.00"), Decimal("35.50"))),
+            ),
+        ):
+            asyncio.run(
+                _run_admin_balance_command(
+                    interaction,
+                    member,
+                    "25.50",
+                    "wallet",
+                    "testing adjustment",
+                    "add",
+                )
+            )
+
+        self.assertEqual(response.defer.await_args.kwargs, {"thinking": True})
+        view = followup.send.await_args.kwargs["view"]
+        self.assertIsInstance(view, AdminBalanceAdjustmentView)
+        self.assertIsInstance(view, discord.ui.LayoutView)
+        text = "\n".join(
+            child.content
+            for child in view.children[0].children
+            if hasattr(child, "content")
+        )
+        self.assertIn("<@456>", text)
+        self.assertIn("25.50", text)
+        self.assertIn("35.50", text)
+        self.assertIn("testing adjustment", text)
+
+    def test_admin_adjustment_access_denial_stays_private(self):
+        response = SimpleNamespace(
+            send_message=AsyncMock(),
+            defer=AsyncMock(),
+        )
+        interaction = SimpleNamespace(
+            guild=SimpleNamespace(id=1),
+            user=SimpleNamespace(id=123, roles=[]),
+            response=response,
+            followup=SimpleNamespace(send=AsyncMock()),
+        )
+        with patch(
+            "bot.has_balance_command_access",
+            new=AsyncMock(return_value=False),
+        ):
+            asyncio.run(
+                _run_admin_balance_command(
+                    interaction,
+                    SimpleNamespace(id=456),
+                    "25.50",
+                    "wallet",
+                    "testing adjustment",
+                    "add",
+                )
+            )
+
+        self.assertTrue(response.send_message.await_args.kwargs["ephemeral"])
+        response.defer.assert_not_awaited()
 
     def test_add_and_subtract_commands_are_registered(self):
         commands = {command.name for command in bot.tree.get_commands()}

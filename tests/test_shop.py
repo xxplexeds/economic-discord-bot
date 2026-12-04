@@ -18,6 +18,8 @@ from bot import (
     ShopItemDetailsView,
     ShopView,
     _economy_log_content,
+    _economy_log_view,
+    _send_economy_log,
     _shop_item_image_url,
     bot,
     edit_challenge_command,
@@ -275,23 +277,51 @@ class ShopFeatureTests(unittest.TestCase):
         session.execute.assert_not_awaited()
 
     def test_economy_log_message_contains_transaction_details(self):
-        content = _economy_log_content(
-            EconomyTransaction(
-                id=uuid4(),
-                guild_id=1,
-                transaction_type="daily_reward",
-                actor_discord_id=123,
-                amount=Decimal("25.00"),
-                sender_discord_id=None,
-                recipient_discord_id=None,
-                fee=Decimal("0.00"),
-                note="daily claim",
-            )
+        record = EconomyTransaction(
+            id=uuid4(),
+            guild_id=1,
+            transaction_type="daily_reward",
+            actor_discord_id=123,
+            amount=Decimal("25.00"),
+            sender_discord_id=None,
+            recipient_discord_id=None,
+            fee=Decimal("0.00"),
+            note="daily claim",
         )
+        content = _economy_log_content(record)
         self.assertIn("daily_reward", content)
         self.assertIn("<@123>", content)
         self.assertIn("25.00", content)
         self.assertIn("daily claim", content)
+        view = _economy_log_view(record)
+        self.assertIsInstance(view, discord.ui.LayoutView)
+        self.assertIn(
+            "Economy transaction",
+            view.children[0].children[0].content,
+        )
+
+    def test_economy_logs_send_components_v2_for_bot_and_webhook(self):
+        record = EconomyTransaction(
+            id=uuid4(),
+            guild_id=1,
+            transaction_type="daily_reward",
+            actor_discord_id=123,
+            amount=Decimal("25.00"),
+            sender_discord_id=None,
+            recipient_discord_id=None,
+            fee=Decimal("0.00"),
+            note=None,
+        )
+        channel = SimpleNamespace(send=AsyncMock())
+        webhook = SimpleNamespace(send=AsyncMock())
+
+        asyncio.run(_send_economy_log(channel, _economy_log_view(record), "bot", None))
+        asyncio.run(_send_economy_log(channel, _economy_log_view(record), "webhook", webhook))
+
+        bot_view = channel.send.await_args.kwargs["view"]
+        webhook_view = webhook.send.await_args.kwargs["view"]
+        self.assertIsInstance(bot_view, discord.ui.LayoutView)
+        self.assertIsInstance(webhook_view, discord.ui.LayoutView)
 
     def test_inventory_removal_requires_a_reason_and_tracks_refund_choice(self):
         removal = ShopInventoryRemovalRequest(refund=True, reason="  policy violation  ")
