@@ -1072,6 +1072,23 @@ def _economy_log_content(record: EconomyTransaction | BankTransaction | AdminAud
     return "\n".join(lines)[:1800]
 
 
+def _economy_log_view(
+    record: EconomyTransaction | BankTransaction | AdminAuditLog,
+) -> discord.ui.LayoutView:
+    if isinstance(record, EconomyTransaction):
+        title = "Economy transaction"
+    elif isinstance(record, BankTransaction):
+        title = "Shared bank activity"
+    else:
+        title = "Admin action"
+
+    return _bank_layout_view(
+        f"## {title}",
+        _economy_log_content(record),
+        footer="Fihcoin Economy Logs",
+    )
+
+
 async def _pending_economy_log_rows(
     guild_id: int,
     model: type[EconomyTransaction] | type[BankTransaction] | type[AdminAuditLog],
@@ -1101,7 +1118,7 @@ async def _mark_economy_log_delivered(
 
 async def _send_economy_log(
     channel: discord.TextChannel,
-    content: str,
+    view: discord.ui.LayoutView,
     delivery_method: str,
     webhook: discord.Webhook | None,
 ) -> None:
@@ -1110,13 +1127,13 @@ async def _send_economy_log(
         if webhook is None:
             raise RuntimeError("Webhook logging is enabled without a configured webhook.")
         await webhook.send(
-            content,
+            view=view,
             username="Fihcoin Economy Logs",
             allowed_mentions=allowed_mentions,
             wait=True,
         )
         return
-    await channel.send(content, allowed_mentions=allowed_mentions)
+    await channel.send(view=view, allowed_mentions=allowed_mentions)
 
 
 async def _resolve_economy_log_webhook(
@@ -1198,7 +1215,7 @@ async def dispatch_economy_logs() -> None:
                     try:
                         await _send_economy_log(
                             channel,
-                            _economy_log_content(record),
+                            _economy_log_view(record),
                             config.delivery_method,
                             webhook,
                         )
@@ -3039,6 +3056,54 @@ def _parse_gift_amount(value: str) -> Decimal:
     return amount
 
 
+class AdminBalanceAdjustmentView(discord.ui.LayoutView):
+    def __init__(
+        self,
+        *,
+        action: Literal["add", "subtract"],
+        actor_id: int,
+        member: discord.Member,
+        amount: Decimal,
+        account_type: str,
+        previous: Decimal,
+        updated: Decimal,
+        reason: str,
+    ) -> None:
+        super().__init__(timeout=None)
+        verb = "Currency added" if action == "add" else "Currency subtracted"
+        self.add_item(
+            discord.ui.Container(
+                discord.ui.TextDisplay(f"## {verb}"),
+                discord.ui.Separator(),
+                discord.ui.TextDisplay(
+                    f"**Member:** <@{member.id}>\n"
+                    f"**Changed by:** <@{actor_id}>\n"
+                    f"**Amount:** **{amount:,.2f} {FIHCOIN}**\n"
+                    f"**Account:** {account_type.title()}\n"
+                    f"**Previous balance:** {previous:,.2f} {FIHCOIN}\n"
+                    f"**New balance:** **{updated:,.2f} {FIHCOIN}**\n"
+                    f"**Reason:** {discord.utils.escape_markdown(reason)}"
+                ),
+                discord.ui.Separator(),
+                discord.ui.TextDisplay("-# Authorized economy adjustment • Visible in this channel"),
+                accent_colour=0x78E5BE if action == "add" else 0xED6A6A,
+            )
+        )
+
+
+class AdminBalanceAdjustmentStatusView(discord.ui.LayoutView):
+    def __init__(self, *, title: str, message: str, success: bool) -> None:
+        super().__init__(timeout=None)
+        self.add_item(
+            discord.ui.Container(
+                discord.ui.TextDisplay(f"## {title}"),
+                discord.ui.Separator(),
+                discord.ui.TextDisplay(message),
+                accent_colour=0xED6A6A if not success else 0x78E5BE,
+            )
+        )
+
+
 async def _run_admin_balance_command(
     interaction: discord.Interaction,
     member: discord.Member,
@@ -3054,7 +3119,6 @@ async def _run_admin_balance_command(
         )
         return
 
-    await interaction.response.defer(ephemeral=True, thinking=True)
     requester = interaction.user
     role_ids = (
         [role.id for role in requester.roles]
@@ -3067,7 +3131,7 @@ async def _run_admin_balance_command(
             requester.id,
             role_ids,
         ):
-            await interaction.followup.send(
+            await interaction.response.send_message(
                 "You are not authorized to use this balance command.",
                 ephemeral=True,
             )
@@ -3075,11 +3139,27 @@ async def _run_admin_balance_command(
         amount = _parse_admin_adjustment_amount(amount_text)
         reason = reason.strip()
         if not reason:
-            await interaction.followup.send(
+            await interaction.response.send_message(
                 "A reason is required for the audit log.",
                 ephemeral=True,
             )
             return
+    except ValueError as error:
+        await interaction.response.send_message(str(error), ephemeral=True)
+        return
+    except Exception:
+        logger.exception(
+            "Failed to verify access for %s balance command in guild %s",
+            action, interaction.guild.id,
+        )
+        await interaction.response.send_message(
+            "I couldn't verify command access. Please try again.",
+            ephemeral=True,
+        )
+        return
+
+    await interaction.response.defer(thinking=True)
+    try:
         previous, updated = await apply_admin_balance_adjustment(
             interaction.guild.id,
             requester.id,
@@ -3089,8 +3169,15 @@ async def _run_admin_balance_command(
             action,
             reason,
         )
-    except ValueError as error:
-        await interaction.followup.send(str(error), ephemeral=True)
+    except ValueError:
+        await interaction.followup.send(
+            view=AdminBalanceAdjustmentStatusView(
+                title="Adjustment not completed",
+                message="No change was applied. Contact an administrator for details.",
+                success=False,
+            ),
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
         return
     except Exception:
         logger.exception(
@@ -3100,17 +3187,26 @@ async def _run_admin_balance_command(
             interaction.guild.id,
         )
         await interaction.followup.send(
-            "I couldn't update that balance. No change was applied.",
-            ephemeral=True,
+            view=AdminBalanceAdjustmentStatusView(
+                title="Adjustment not completed",
+                message="No change was applied. Please try again later.",
+                success=False,
+            ),
+            allowed_mentions=discord.AllowedMentions.none(),
         )
         return
 
-    verb = "Added" if action == "add" else "Subtracted"
     await interaction.followup.send(
-        f"{verb} **{amount:,.2f} {FIHCOIN}** "
-        f"{'to' if action == 'add' else 'from'} {member.mention}'s {account_type}. "
-        f"Balance: {previous:,.2f} → {updated:,.2f}.",
-        ephemeral=True,
+        view=AdminBalanceAdjustmentView(
+            action=action,
+            actor_id=requester.id,
+            member=member,
+            amount=amount,
+            account_type=account_type,
+            previous=previous,
+            updated=updated,
+            reason=reason,
+        ),
         allowed_mentions=discord.AllowedMentions.none(),
     )
 
