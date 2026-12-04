@@ -10,14 +10,15 @@ This document records the current economy direction. Values and policies not exp
 - The bot should use the configured custom emoji when displaying currency amounts, with a sensible text fallback if the emoji is unavailable.
 - The project targets one Discord server; there is no need for multi-server economy configuration in Release 1.
 
-The account model has two balances:
+A member has one **wallet** for spending and transfers. Looking up `/balance`
+creates a zero-balance wallet when needed; `/balance user:@member` can look up
+another server member. `/leaderboard` ranks members by wallet balance.
 
-- **Wallet:** currency available for everyday spending and transfers.
-- **Bank:** currency stored separately from the wallet.
-
-A member receives zero-balance wallet and bank accounts automatically the first time their profile is looked up with `/balance`. The public Components V2 profile shows wallet, bank, and combined total using two decimal places, with the member's avatar. `/balance user:@member` can look up another member in the server. `/leaderboard` shows the top 10 members ranked by combined wallet and bank balance; ties are ordered consistently by Discord user ID.
-
-Deposits move currency from wallet to bank. Withdrawals move currency from bank to wallet. These are internal virtual-currency movements and do not represent real-world money.
+`/bank deposit` moves currency from a member's wallet into their shared bank
+vault; `/bank withdraw` moves currency back into their wallet. These are
+internal virtual-currency movements and do not represent real-world money.
+Personal bank accounts have been removed. On startup, existing personal-bank
+balances are moved into each member's wallet, preserving their currency.
 
 Bank limits and the exact deposit/withdrawal rules still need to be decided.
 
@@ -44,7 +45,7 @@ Bank limits and the exact deposit/withdrawal rules still need to be decided.
 - Purchase receipts remain in `/inventory` and admin member lookup if an administrator removes the item. Admins can remove a member's purchase with or without a wallet refund; finite stock is restored, the reward role is revoked when present, and the action is audited.
 - The Access control panel can optionally route admin audit actions, wallet transactions, and shared-bank activity to one text channel. Logs can be sent by the bot or by a webhook created/reused by the bot; webhook delivery requires Manage Webhooks permission.
 - Economy and admin log entries are delivered as Components V2 cards for both bot and webhook delivery.
-- Successful `/add` and `/subtract` adjustments are posted publicly as Components V2 cards with the member, actor, amount, account, before/after balance, and required reason. Access-denied and invalid-input responses remain private; processing failures are public but omit balance details.
+- Successful `/add` and `/subtract` adjustments are posted publicly as Components V2 cards with the member, actor, amount, before/after wallet balance, and required reason. Access-denied and invalid-input responses remain private; processing failures are public but omit balance details.
 - The designated Access control manager can configure a challenge channel and publish announcements using `/challenge` or the dashboard Engagement section. Challenge cards use Components V2, require a title and in-game location, and support an optional description and 21:9 banner.
 - `/edit-challenge` lets the manager select an active published challenge, set separate winner and participant wallet amounts, and choose multiple recipients in private controls (up to 25 per selection; repeat selections for more). Rewards, transaction history, and the audit log are recorded atomically; the challenge closes after a successful payout and cannot be paid twice.
 

@@ -1,8 +1,7 @@
 # Bank System
 
 Banks are shared vaults scoped to a Discord server. A member can belong to one
-bank per server, and bank names are unique within each server. A shared vault is
-separate from members' personal bank accounts.
+bank per server, and bank names are unique within each server. A shared vault is separate from member wallets.
 
 ## Dashboard
 
@@ -16,7 +15,7 @@ separate from members' personal bank accounts.
 - Owners can disband their bank from the dashboard by entering its exact name.
   The shared vault must be empty.
 - Administrators can move a current server member between banks from the admin
-  console. This does not change personal balances or bank vaults, and the member
+  console. This does not change the member's wallet or bank vaults, and the member
   receives a Discord DM when delivery is available.
 
 ## Commands
@@ -32,7 +31,7 @@ separate from members' personal bank accounts.
 - `/bank view` shows the caller's bank; `/bank view bank_name` looks up any bank
   in the server, including its description, images, vault balance, capacity,
   and storage level. Its **Members leaderboard** button privately ranks up to
-  25 bank members by their combined personal wallet and personal bank balance.
+  25 bank members by their wallet balance.
   Only the member who ran `/bank view` can use its button. Bank names support
   partial autocomplete; if a partial name matches multiple banks, select the
   intended result from the suggestions.

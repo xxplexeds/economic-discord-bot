@@ -89,6 +89,45 @@ async def initialize_database() -> None:
         await connection.run_sync(Base.metadata.create_all)
         await connection.execute(
             text(
+                """
+                INSERT INTO accounts (id, player_id, account_type, balance)
+                SELECT gen_random_uuid(), old_bank.player_id, 'wallet', 0
+                FROM accounts AS old_bank
+                WHERE old_bank.account_type = 'bank'
+                ON CONFLICT (player_id, account_type) DO NOTHING
+                """
+            )
+        )
+        await connection.execute(
+            text(
+                """
+                UPDATE accounts AS wallet
+                SET balance = wallet.balance + old_bank.balance,
+                    updated_at = now()
+                FROM accounts AS old_bank
+                WHERE wallet.player_id = old_bank.player_id
+                  AND wallet.account_type = 'wallet'
+                  AND old_bank.account_type = 'bank'
+                """
+            )
+        )
+        await connection.execute(
+            text("DELETE FROM accounts WHERE account_type = 'bank'")
+        )
+        await connection.execute(
+            text(
+                "ALTER TABLE accounts "
+                "DROP CONSTRAINT IF EXISTS ck_account_type"
+            )
+        )
+        await connection.execute(
+            text(
+                "ALTER TABLE accounts "
+                "ADD CONSTRAINT ck_account_type CHECK (account_type = 'wallet')"
+            )
+        )
+        await connection.execute(
+            text(
                 "ALTER TABLE challenges "
                 "ADD COLUMN IF NOT EXISTS completed_at TIMESTAMPTZ"
             )

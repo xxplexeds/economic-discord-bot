@@ -13,6 +13,7 @@ from balance_access import (
 )
 from bot import (
     AdminBalanceAdjustmentView,
+    EconomyProfileView,
     _ensure_economy_command_access,
     _parse_admin_adjustment_amount,
     _parse_gift_amount,
@@ -38,6 +39,21 @@ from models import (
 
 
 class BalanceCommandTests(unittest.TestCase):
+    def test_balance_view_shows_wallet_once_without_redundant_total(self):
+        view = EconomyProfileView(
+            heading="Member's Fihcoin Balance",
+            description="",
+            avatar_url="https://example.com/avatar.png",
+            balance_section="**Wallet:** **15.00 Fihcoins**",
+        )
+        content = "\n".join(
+            child.content
+            for child in view.children[0].children
+            if hasattr(child, "content")
+        )
+        self.assertEqual(content.count("15.00"), 1)
+        self.assertNotIn("Total", content)
+
     def test_only_designated_user_can_manage_role_assignments(self):
         self.assertTrue(can_manage_balance_command_roles(BALANCE_COMMAND_MANAGER_DISCORD_ID))
         self.assertFalse(can_manage_balance_command_roles(BALANCE_COMMAND_MANAGER_DISCORD_ID + 1))
@@ -136,7 +152,6 @@ class BalanceCommandTests(unittest.TestCase):
                     interaction,
                     member,
                     "25.50",
-                    "wallet",
                     "testing adjustment",
                     "add",
                 )
@@ -176,7 +191,6 @@ class BalanceCommandTests(unittest.TestCase):
                     interaction,
                     SimpleNamespace(id=456),
                     "25.50",
-                    "wallet",
                     "testing adjustment",
                     "add",
                 )

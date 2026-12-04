@@ -537,8 +537,8 @@ async def set_shop_role_fulfillment_status(
 async def get_or_create_balances(
     guild_id: int,
     discord_user_id: int,
-) -> tuple[Decimal, Decimal]:
-    """Return a member's wallet and bank balances, creating zeroed accounts if needed."""
+) -> Decimal:
+    """Return a member's wallet balance, creating a zeroed account if needed."""
     async with session_scope() as session:
         async with session.begin():
             await session.execute(
@@ -558,35 +558,26 @@ async def get_or_create_balances(
 
             await session.execute(
                 pg_insert(Account)
-                .values(
-                    [
-                        {"player_id": player.id, "account_type": "wallet"},
-                        {"player_id": player.id, "account_type": "bank"},
-                    ]
-                )
+                .values(player_id=player.id, account_type="wallet")
                 .on_conflict_do_nothing(constraint="uq_account_player_type")
             )
-
-            result = await session.execute(
-                select(Account.account_type, Account.balance).where(
-                    Account.player_id == player.id
+            wallet = await session.scalar(
+                select(Account.balance).where(
+                    Account.player_id == player.id,
+                    Account.account_type == "wallet",
                 )
             )
-            balances = {account_type: balance for account_type, balance in result.all()}
-
-            return (
-                balances.get("wallet", Decimal("0.00")),
-                balances.get("bank", Decimal("0.00")),
-            )
+            if wallet is None:
+                raise RuntimeError("Could not retrieve the player's wallet balance.")
+            return Decimal(wallet)
 
 
 async def get_player_profile(
     guild_id: int,
     discord_user_id: int,
-) -> tuple[Decimal, Decimal, Decimal, int, datetime, int]:
-    """Return a member's balances, leaderboard rank, account age, and activity count."""
-    wallet, bank = await get_or_create_balances(guild_id, discord_user_id)
-    total = wallet + bank
+) -> tuple[Decimal, int, datetime, int]:
+    """Return a member's wallet, leaderboard rank, account age, and activity count."""
+    wallet = await get_or_create_balances(guild_id, discord_user_id)
 
     async with session_scope() as session:
         player = await session.scalar(
@@ -612,7 +603,7 @@ async def get_player_profile(
             await session.scalar(
                 select(func.count())
                 .select_from(ranked_totals)
-                .where(ranked_totals.c.total_balance > total)
+                .where(ranked_totals.c.total_balance > wallet)
             )
             or 0
         ) + 1
@@ -629,14 +620,7 @@ async def get_player_profile(
             )
         )
 
-        return (
-            wallet,
-            bank,
-            total,
-            rank,
-            player.created_at,
-            int(transaction_count or 0),
-        )
+        return wallet, rank, player.created_at, int(transaction_count or 0)
 
 
 async def get_leaderboard_page(
@@ -751,13 +735,10 @@ async def apply_admin_balance_adjustment(
     guild_id: int,
     actor_discord_id: int,
     target_discord_id: int,
-    account_type: str,
     amount: Decimal,
     action: str,
     reason: str,
 ) -> tuple[Decimal, Decimal]:
-    if account_type not in {"wallet", "bank"}:
-        raise ValueError("Choose either wallet or personal bank.")
     if action not in {"add", "subtract"}:
         raise ValueError("Invalid balance adjustment.")
     amount = Decimal(amount)
@@ -794,14 +775,14 @@ async def apply_admin_balance_adjustment(
 
             await session.execute(
                 pg_insert(Account)
-                .values(player_id=player.id, account_type=account_type)
+                .values(player_id=player.id, account_type="wallet")
                 .on_conflict_do_nothing(constraint="uq_account_player_type")
             )
             account = await session.scalar(
                 select(Account)
                 .where(
                     Account.player_id == player.id,
-                    Account.account_type == account_type,
+                    Account.account_type == "wallet",
                 )
                 .with_for_update()
             )
@@ -814,7 +795,7 @@ async def apply_admin_balance_adjustment(
             if new_balance < 0:
                 raise ValueError(
                     f"Cannot subtract {amount:,.2f}; the member only has "
-                    f"{previous_balance:,.2f} in their {account_type}."
+                    f"{previous_balance:,.2f} in their wallet."
                 )
             if new_balance > MAX_ACCOUNT_BALANCE:
                 raise ValueError("The new balance exceeds the supported account limit.")
@@ -838,7 +819,7 @@ async def apply_admin_balance_adjustment(
                     target_type="discord_user",
                     target_id=str(target_discord_id),
                     details={
-                        "account_type": account_type,
+                        "account_type": "wallet",
                         "amount": str(amount),
                         "previous_balance": str(previous_balance),
                         "new_balance": str(new_balance),

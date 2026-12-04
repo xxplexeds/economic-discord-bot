@@ -88,6 +88,7 @@ button { color: inherit; }
 .rank-pill small { color: var(--muted); font: 9px var(--mono); letter-spacing: .06em; }
 .rank-pill strong { color: var(--mint); font: 600 16px var(--display); }
 .balance-grid { display: grid; grid-template-columns: 1.25fr 1fr 1fr; gap: 13px; }
+.balance-grid .balance-card:only-child { grid-column: 1 / -1; }
 .balance-card { min-width: 0; border: 1px solid var(--line); border-radius: 13px; padding: 17px 18px 14px; background: var(--panel); }
 .balance-card.featured { border-color: #34624f; background: linear-gradient(130deg, #16352b, #14221f 74%); }
 .card-top { display: flex; align-items: center; gap: 10px; }

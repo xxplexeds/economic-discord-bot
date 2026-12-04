@@ -26,7 +26,7 @@ Official currency emoji: `<:fihcoin:1575710572907987064>`
 
 ## Database foundation
 
-The schema stores players, personal wallet/bank accounts, shared banks and vaults, and transaction records. Balances use PostgreSQL `NUMERIC(20, 2)` and database constraints prevent negative balances. Both the bot and API verify the database connection and create missing initial tables during startup; startup also renames legacy clan tables and applies additive migrations for existing shared-bank tables.
+The schema stores players' wallets, shared banks and vaults, and transaction records. Balances use PostgreSQL `NUMERIC(20, 2)` and database constraints prevent negative balances. Both the bot and API verify the database connection and create missing initial tables during startup; startup also renames legacy clan tables and applies migrations for existing shared-bank tables and legacy personal-bank balances.
 
 See [docs/DATABASE.md](docs/DATABASE.md) for details. Versioned schema migrations will be added before future production schema changes.
 
@@ -58,8 +58,7 @@ The `/bank` group supports shared server vaults, owner-approved member deposits
 and withdrawals, and owner-purchased storage upgrades. Create and disband banks
 from the dashboard, which stores bank banners and logos in PostgreSQL. Dashboard
 administrators can also reassign members between banks without changing member
-balances or shared vaults. Shared bank funds remain separate from each member's
-personal bank account.
+wallets or shared vaults. Shared bank funds remain separate from member wallets.
 
 The initial web dashboard milestone provides Discord OAuth login, member
 balances and transaction history, bank profile management, an admin overview
@@ -67,7 +66,7 @@ and member lookup, audited exact-balance setting, and member bank reassignment.
 See [docs/DASHBOARD.md](docs/DASHBOARD.md) for OAuth configuration and local
 development. Deployment is not configured by this repository.
 
-The `/add` and `/subtract` commands adjust a member's wallet or personal bank
+The `/add` and `/subtract` commands adjust a member's wallet
 with a required reason. Only Discord user `777341204047331348` and roles
 explicitly assigned by that user in the dashboard can use them.
 
