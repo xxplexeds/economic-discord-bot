@@ -1,5 +1,22 @@
 # Fihcoin Economic Bot — Update Log
 
+## 2026-12-07 — Add Admin Console bank controls
+
+### Added
+- Added persistent per-server bank controls for global availability, maintenance mode, bank creation, transfers, and invitations.
+- Added an Admin Console Bank panel with an emergency shutdown confirmation and a configurable maintenance message.
+- Added admin-only API endpoints for reading and saving bank controls, with CSRF protection and an audit entry for every settings update.
+- Enforced shutdown, maintenance, and feature switches in the Discord bank command group and banking service operations.
+- Preserved bank balances, memberships, and transaction history when banking is disabled or placed into maintenance.
+
+### Notes
+- The new settings table is created by the existing PostgreSQL schema initialization.
+- Bank controls default to enabled, so existing servers retain their current behavior until an administrator changes a setting.
+- Badge verification and individual badge management are planned as a separate implementation step.
+
+---
+
+
 ## 2026-11-27 — Add bank creation form
 
 ### Added
