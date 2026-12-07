@@ -1,3 +1,16 @@
+## 2026-12-07 — Fix single-badge dashboard build
+
+### Fixed
+- Replace the stale `setSelectedBadgeTypes` reference in the badge refresh callback with the current `setSelectedBadgeType` state setter.
+- Keep the selected badge only if it remains in the refreshed badge definitions; otherwise clear it.
+- Resolve the Next.js TypeScript error reported by Railway during the production build.
+
+### Notes
+- Railway's log showed the optimized build compiled successfully before TypeScript validation failed.
+- A fresh Railway build is required to verify the correction.
+
+---
+
 ## 2026-12-07 — Simplify individual member badge assignment
 
 ### Changed
