@@ -445,13 +445,15 @@ export default function Home() {
         setShopRoles([]);
       }
       if (signedIn.is_admin) {
+        // Load these independently before unrelated overview requests. A failure in
+        // analytics or bank listing must not leave the management forms unrendered.
+        await Promise.all([reloadBankControls(), reloadAdminBadges()]);
         const [adminOverview, bankList] = await Promise.all([
           apiRequest<AdminOverview>("/api/admin/overview"),
           apiRequest<{ items: BankSummary[] }>("/api/admin/banks"),
         ]);
         setOverview(adminOverview);
         setBanks(bankList.items);
-        await Promise.all([reloadBankControls(), reloadAdminBadges()]);
       } else {
         setOverview(null);
         setBanks([]);
@@ -1438,7 +1440,7 @@ export default function Home() {
             <p className="muted">Control the shared-bank system for this server. Shutting down or placing the bank in maintenance mode blocks banking commands and new changes; existing balances, memberships, and transaction history are preserved.</p>
             {bankControlsError
               ? <div className="alert error"><span>Could not load bank controls: {bankControlsError}</span><button className="button secondary" type="button" onClick={() => void reloadBankControls()}>Retry</button></div>
-              : bankControls && <>
+              : bankControls ? <>
                 <form className="bank-form" onSubmit={(event) => void saveBankControls(event)}>
                   <div className="form-grid">
                     <label className="economy-test-toggle">
@@ -1488,7 +1490,7 @@ export default function Home() {
                         <button className="button danger" type="button" onClick={() => void revokeBadge(assignment)} disabled={saving}>Revoke</button>
                       </div>)}
                 </div>
-              </>}
+              </> : <p className="muted">Loading bank controls…</p>}
           </article>
 
           <article id="badge-admin" className="panel lookup-panel">
@@ -1499,7 +1501,7 @@ export default function Home() {
             <p className="muted">Grant one or more badges to an individual member or everyone with a selected Discord role. Only authorized Admin Console users can assign or revoke badges; members can only change their own display preferences.</p>
             {badgeAdminError
               ? <div className="alert error"><span>Could not load badges: {badgeAdminError}</span><button className="button secondary" type="button" onClick={() => void reloadAdminBadges()}>Retry</button></div>
-              : badgeAdminData && <>
+              : badgeAdminData ? <>
                 <form className="bank-form" onSubmit={(event) => void assignBadges(event)}>
                   <div className="form-grid">
                     <label>Assign to
@@ -1560,7 +1562,7 @@ export default function Home() {
                         <button className="button danger" type="button" onClick={() => void revokeBadge(assignment)} disabled={saving}>{saving ? "Saving..." : "Revoke"}</button>
                       </div>)}
                 </div>
-              </>}
+              </> : <p className="muted">Loading badge management…</p>}
           </article>
           <article className="panel lookup-panel">
             <div className="panel-heading"><div><p className="eyebrow">MEMBER TOOLS</p><h3>Member lookup</h3></div><span className="panel-symbol">⌕</span></div>
