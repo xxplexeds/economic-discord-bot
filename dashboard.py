@@ -1479,6 +1479,8 @@ async def create_admin_badge_assignments(
 ) -> dict[str, Any]:
     _require_csrf(request, csrf_token)
     guild_id = context.session.guild_id
+    if payload.target_type == "user" and len(payload.badge_types) != 1:
+        raise HTTPException(status_code=400, detail="Set exactly one badge for an individual member.")
 
     roles = await _discord_request(request, f"/guilds/{guild_id}/roles")
     if payload.target_type == "role":
