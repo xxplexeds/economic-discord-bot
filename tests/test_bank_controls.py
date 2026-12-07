@@ -62,6 +62,14 @@ class BankActionGuardTests(unittest.TestCase):
         self.assertIsNotNone(bank_action_disabled_reason(config, "transfers"))
         self.assertIsNone(bank_action_disabled_reason(config, "management"))
 
+    def test_suspended_bank_rejects_actions_but_verified_banks_remain_active(self):
+        from banks import ensure_bank_not_suspended
+
+        ensure_bank_not_suspended(SimpleNamespace(admin_status="verified"))
+        ensure_bank_not_suspended(SimpleNamespace(admin_status="verified_plus"))
+        with self.assertRaisesRegex(BankError, "suspended"):
+            ensure_bank_not_suspended(SimpleNamespace(admin_status="suspended"))
+
     def test_service_guard_rejects_a_disabled_action(self):
         with self.assertRaisesRegex(BankError, "shut down"):
             asyncio.run(
