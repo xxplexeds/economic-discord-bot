@@ -2727,14 +2727,14 @@ async def bank_view(
         )
         await interaction.followup.send(message)
         return
+    owner = interaction.guild.get_member(details.bank.owner_discord_id)
+    if owner is None:
+        try:
+            owner = await interaction.guild.fetch_member(details.bank.owner_discord_id)
+        except discord.HTTPException:
+            owner = discord.Object(id=details.bank.owner_discord_id)
+    owner_badge_suffix = await _member_badge_display_suffix(interaction.guild, owner)
     await interaction.followup.send(
-        owner = interaction.guild.get_member(details.bank.owner_discord_id)
-        if owner is None:
-            try:
-                owner = await interaction.guild.fetch_member(details.bank.owner_discord_id)
-            except discord.HTTPException:
-                owner = discord.Object(id=details.bank.owner_discord_id)
-        owner_badge_suffix = await _member_badge_display_suffix(interaction.guild, owner)
         view=bank_details_view(
             interaction.guild,
             details,
