@@ -1,6 +1,6 @@
 import unittest
 
-from badges import BADGE_TYPES, badge_definitions, build_badge_display_suffix, build_visible_badges
+from badges import BADGE_TYPES, badge_definitions, build_badge_display_suffix, build_visible_badges, select_primary_badge_types
 
 
 class BadgeDisplayTests(unittest.TestCase):
@@ -37,18 +37,18 @@ class BadgeDisplayTests(unittest.TestCase):
         self.assertEqual(definitions["bank-verified"]["emoji"], "<:verified:1579321617274900640>")
         self.assertEqual(definitions["bank-verified-plus"]["emoji"], "<:verifiedplus:1579321618457567344>")
 
-    def test_badge_display_includes_readable_fallback_labels(self):
+    def test_badge_display_shows_only_the_emoji_without_a_label(self):
         suffix = build_badge_display_suffix(
             [{"type": "verified", "label": "Verified", "emoji": "✅"}]
         )
-        self.assertEqual(suffix, "  ✅ Verified")
+        self.assertEqual(suffix, " ✅")
 
     def test_configured_server_emoji_takes_precedence_over_uploaded_artwork(self):
         suffix = build_badge_display_suffix(
             [{"type": "verified", "label": "Verified", "emoji": "<:verified:1579321617274900640>"}],
             {"verified": "<:fih_badge_verified:123456789>"},
         )
-        self.assertEqual(suffix, "  <:verified:1579321617274900640> Verified")
+        self.assertEqual(suffix, " <:verified:1579321617274900640>")
 
     def test_members_can_hide_badges_without_removing_assignments(self):
         assigned = ["administrator", "verified", "bank-verified-plus"]
@@ -59,12 +59,23 @@ class BadgeDisplayTests(unittest.TestCase):
         )
         self.assertIn("verified", BADGE_TYPES)
 
-    def test_multiple_badges_keep_the_defined_order(self):
-        visible = build_visible_badges(["tester", "moderator", "verified"])
+    def test_user_badge_override_takes_precedence_over_role_badges(self):
         self.assertEqual(
-            [badge["type"] for badge in visible],
-            ["moderator", "tester", "verified"],
+            select_primary_badge_types(
+                ["verified-plus", "administrator"],
+                ["moderator", "tester"],
+            ),
+            ["administrator"],
         )
+
+    def test_role_badges_fall_back_to_one_primary_badge(self):
+        self.assertEqual(
+            select_primary_badge_types([], ["tester", "moderator"]),
+            ["moderator"],
+        )
+
+    def test_empty_user_override_falls_back_to_role_badge(self):
+        self.assertEqual(select_primary_badge_types([], []), [])
 
 
 if __name__ == "__main__":
