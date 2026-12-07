@@ -1440,7 +1440,7 @@ export default function Home() {
               : badgeAdminData && <>
                 <form className="bank-form" onSubmit={(event) => void assignBadges(event)}>
                   <label>Member Discord User ID
-                    <input value={badgeTargetId} onChange={(event) => setBadgeTargetId(event.target.value)} inputMode="numeric" pattern="[0-9]{5,20}" maxLength={20} placeholder="Enter the member's Discord User ID" required />
+                    <input value={badgeTargetId} onChange={(event) => { setBadgeTargetId(event.target.value); setSelectedBadgeType(""); }} inputMode="numeric" pattern="[0-9]{5,20}" maxLength={20} placeholder="Enter the member's Discord User ID" required />
                     <small>Enter the numeric User ID of a member in this server.</small>
                   </label>
                   {/^\d{5,20}$/.test(badgeTargetId.trim()) && <label>Choose a badge
