@@ -13,13 +13,13 @@ logger = logging.getLogger(__name__)
 
 
 BADGE_TYPES: dict[str, dict[str, str]] = {
-    "administrator": {"label": "Administrator", "emoji": "🛡️"},
-    "moderator": {"label": "Moderator", "emoji": "🔨"},
-    "tester": {"label": "Tester", "emoji": "🧪"},
-    "verified": {"label": "Verified", "emoji": "✅"},
-    "verified-plus": {"label": "Verified Plus", "emoji": "🌟"},
-    "bank-verified": {"label": "Bank Verified", "emoji": "🏦"},
-    "bank-verified-plus": {"label": "Bank Verified+", "emoji": "💎"},
+    "administrator": {"label": "Administrator", "emoji": "<:administrator:1579321613323862036>"},
+    "moderator": {"label": "Moderator", "emoji": "<:moderator:1579321614871306390>"},
+    "tester": {"label": "Tester", "emoji": "<:tester:1579321616003764274>"},
+    "verified": {"label": "Verified", "emoji": "<:verified:1579321617274900640>"},
+    "verified-plus": {"label": "Verified Plus", "emoji": "<:verifiedplus:1579321618457567344>"},
+    "bank-verified": {"label": "Bank Verified", "emoji": "<:verified:1579321617274900640>"},
+    "bank-verified-plus": {"label": "Bank Verified+", "emoji": "<:verifiedplus:1579321618457567344>"},
 }
 
 
@@ -79,9 +79,9 @@ def build_badge_display_suffix(
     for badge in badges:
         badge_type = badge.get("type", "")
         label = badge.get("label", "Badge")
-        emoji = available_emojis.get(badge_type)
-        if emoji is None:
-            emoji = badge.get("emoji", "🏷️")
+        # Prefer the explicitly configured server emoji. Uploaded artwork
+        # emojis are only a fallback for badge types without configured markup.
+        emoji = badge.get("emoji") or available_emojis.get(badge_type) or "🏷️"
         rendered.append(f"{emoji} {label}")
     return f"  {' · '.join(rendered)}" if rendered else ""
 

@@ -27,18 +27,28 @@ class BadgeDisplayTests(unittest.TestCase):
             ["verified", "bank-verified"],
         )
 
+    def test_badge_definitions_use_supplied_server_emojis(self):
+        definitions = {item["type"]: item for item in badge_definitions()}
+        self.assertEqual(definitions["administrator"]["emoji"], "<:administrator:1579321613323862036>")
+        self.assertEqual(definitions["moderator"]["emoji"], "<:moderator:1579321614871306390>")
+        self.assertEqual(definitions["tester"]["emoji"], "<:tester:1579321616003764274>")
+        self.assertEqual(definitions["verified"]["emoji"], "<:verified:1579321617274900640>")
+        self.assertEqual(definitions["verified-plus"]["emoji"], "<:verifiedplus:1579321618457567344>")
+        self.assertEqual(definitions["bank-verified"]["emoji"], "<:verified:1579321617274900640>")
+        self.assertEqual(definitions["bank-verified-plus"]["emoji"], "<:verifiedplus:1579321618457567344>")
+
     def test_badge_display_includes_readable_fallback_labels(self):
         suffix = build_badge_display_suffix(
             [{"type": "verified", "label": "Verified", "emoji": "✅"}]
         )
         self.assertEqual(suffix, "  ✅ Verified")
 
-    def test_custom_badge_emoji_is_rendered_with_its_label(self):
+    def test_configured_server_emoji_takes_precedence_over_uploaded_artwork(self):
         suffix = build_badge_display_suffix(
-            [{"type": "verified", "label": "Verified", "emoji": "✅"}],
+            [{"type": "verified", "label": "Verified", "emoji": "<:verified:1579321617274900640>"}],
             {"verified": "<:fih_badge_verified:123456789>"},
         )
-        self.assertEqual(suffix, "  <:fih_badge_verified:123456789> Verified")
+        self.assertEqual(suffix, "  <:verified:1579321617274900640> Verified")
 
     def test_members_can_hide_badges_without_removing_assignments(self):
         assigned = ["administrator", "verified", "bank-verified-plus"]
