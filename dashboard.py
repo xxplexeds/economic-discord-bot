@@ -323,7 +323,7 @@ def _discord_error_detail(
     if status_code == 401:
         return (
             "The dashboard's Discord bot token was rejected. Check that the API service's "
-            "DISCORD_TOKEN is the current raw bot token, without a 'Bot ' prefix."
+            "DISCORD_TOKEN matches the active Fihcoin bot token. A raw token or a single 'Bot ' prefix is accepted."
         )
     if status_code == 403:
         resource = (
