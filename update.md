@@ -1,5 +1,14 @@
 # Fihcoin Economic Bot — Update Log
 
+## 2026-12-07 — Ensure bank and badge management forms load independently
+
+### Fixed
+- Load Bank controls and Manage member badges before unrelated Admin Console overview requests, so an overview or bank-list request failure cannot prevent their forms from loading.
+- Show clear loading text while the bank settings and badge definitions are being fetched instead of rendering blank management panels.
+- Keep the existing bank controls, manual bank verification, badge assignment, role selection, and artwork management forms intact.
+
+---
+
 ## 2026-12-07 — Fix dashboard production build
 
 ### Fixed
