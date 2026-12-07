@@ -5,6 +5,7 @@
 ### Fixed
 - Cache read-only Discord guild, channel, role, and member lookups briefly to prevent duplicate dashboard requests from repeatedly hitting the Discord API.
 - Serialize matching cache misses so the Logging destination and Challenges panels can reuse one channel-list request.
+- Reuse the last successful channel list during a temporary Discord API failure; only channel metadata can use stale data, never role or member authorization data.
 - Replace the misleading generic membership error with Discord-status-specific guidance for invalid tokens, missing access or permissions, missing resources, and rate limits.
 - Normalize an optional `Bot ` prefix from the API service's Discord token before sending the authorization header.
 - Make badge rendering tolerate a member object without a cached roles list, so individual-user badges can still be resolved.
