@@ -2,12 +2,14 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import io
 import hashlib
 import hmac
 import json
 import logging
 import os
 import secrets
+import zipfile
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
@@ -30,7 +32,16 @@ from balance_access import (
     has_balance_command_access,
 )
 from bank_images import center_crop_bank_banner
-from banks import BankError, create_bank, disband_bank, update_bank_profile
+from badges import BADGE_ASSET_FILES, BADGE_TYPES, badge_definitions, get_member_badge_state, set_member_hidden_badges
+from banks import (
+    DEFAULT_BANK_MAINTENANCE_MESSAGE,
+    BankError,
+    create_bank,
+    disband_bank,
+    get_bank_system_controls,
+    ensure_bank_action_enabled,
+    update_bank_profile,
+)
 from challenges import (
     get_challenge_banner,
     get_challenge_channel_id,
@@ -54,8 +65,11 @@ from models import (
     BalanceCommandRoleGrant,
     Bank,
     BankInvite,
+    BankSystemSettings,
     BankMembership,
     BankTransaction,
+    BadgeAsset,
+    BadgeAssignment,
     ChallengeChannelConfig,
     DashboardSession,
     EconomyTestAccessSettings,
@@ -1081,6 +1095,384 @@ async def list_guild_banks(
             for bank, member_count in rows.all()
         ]
     return {"items": items}
+
+
+
+
+class BadgeAssetsArchiveRequest(BaseModel):
+    archive_base64: str = Field(min_length=16, max_length=3_000_000)
+
+
+class BadgeAssignmentRequest(BaseModel):
+    target_type: Literal["user", "role"]
+    target_id: int = Field(gt=0)
+    badge_types: list[str] = Field(min_length=1, max_length=7)
+
+    @field_validator("badge_types")
+    @classmethod
+    def validate_badge_types(cls, values: list[str]) -> list[str]:
+        if len(values) != len(set(values)):
+            raise ValueError("Choose each badge type only once.")
+        unknown = sorted(set(values) - set(BADGE_TYPES))
+        if unknown:
+            raise ValueError(f"Unknown badge type: {', '.join(unknown)}")
+        return values
+
+
+class MemberBadgePreferencesRequest(BaseModel):
+    hidden_badge_types: list[str] = Field(default_factory=list, max_length=7)
+
+
+async def _admin_badge_payload(
+    request: Request,
+    context: MemberContext,
+    db: AsyncSession,
+) -> dict[str, Any]:
+    guild_id = context.session.guild_id
+    roles = await _discord_request(request, f"/guilds/{guild_id}/roles")
+    role_names = {int(role["id"]): str(role.get("name", "Unknown role")) for role in roles}
+    assignments = await db.scalars(
+        select(BadgeAssignment)
+        .where(BadgeAssignment.guild_id == guild_id)
+        .order_by(BadgeAssignment.created_at.desc(), BadgeAssignment.id.desc())
+    )
+    assets = await db.scalars(
+        select(BadgeAsset).where(BadgeAsset.guild_id == guild_id)
+    )
+    asset_status = {
+        item.badge_type: {
+            "file_name": item.file_name,
+            "updated_at": item.updated_at.isoformat() if item.updated_at else None,
+        }
+        for item in assets
+    }
+    return {
+        "types": badge_definitions(),
+        "assets": asset_status,
+        "roles": [
+            {"id": str(role["id"]), "name": str(role.get("name", "Unknown role"))}
+            for role in roles
+            if int(role["id"]) != guild_id
+        ],
+        "assignments": [
+            {
+                "id": str(item.id),
+                "target_type": item.target_type,
+                "target_id": str(item.target_id),
+                "target_name": (
+                    role_names.get(item.target_id, f"Role {item.target_id}")
+                    if item.target_type == "role"
+                    else f"User {item.target_id}"
+                ),
+                "badge_type": item.badge_type,
+                "badge_label": BADGE_TYPES[item.badge_type]["label"],
+                "badge_emoji": BADGE_TYPES[item.badge_type]["emoji"],
+                "assigned_by": str(item.assigned_by),
+                "created_at": item.created_at.isoformat() if item.created_at else None,
+            }
+            for item in assignments
+            if item.badge_type in BADGE_TYPES
+        ],
+    }
+
+
+@router.get("/api/me/badges")
+async def member_badge_preferences(
+    context: MemberContext = Depends(get_member_context),
+) -> dict[str, Any]:
+    role_ids = [int(role_id) for role_id in context.member.get("roles", [])]
+    return await get_member_badge_state(
+        context.session.guild_id,
+        context.session.discord_user_id,
+        role_ids,
+    )
+
+
+@router.put("/api/me/badges")
+async def update_member_badge_preferences(
+    payload: MemberBadgePreferencesRequest,
+    request: Request,
+    context: MemberContext = Depends(get_member_context),
+    csrf_token: Optional[str] = Header(default=None, alias="X-CSRF-Token"),
+) -> dict[str, Any]:
+    _require_csrf(request, csrf_token)
+    role_ids = [int(role_id) for role_id in context.member.get("roles", [])]
+    try:
+        return await set_member_hidden_badges(
+            context.session.guild_id,
+            context.session.discord_user_id,
+            role_ids,
+            payload.hidden_badge_types,
+        )
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
+
+
+@router.get("/api/admin/badges")
+async def list_admin_badges(
+    request: Request,
+    context: MemberContext = Depends(require_admin),
+    db: AsyncSession = Depends(get_session),
+) -> dict[str, Any]:
+    return await _admin_badge_payload(request, context, db)
+
+
+
+@router.put("/api/admin/badges/assets")
+async def upload_admin_badge_assets(
+    payload: BadgeAssetsArchiveRequest,
+    request: Request,
+    context: MemberContext = Depends(require_admin),
+    db: AsyncSession = Depends(get_session),
+    csrf_token: Optional[str] = Header(default=None, alias="X-CSRF-Token"),
+) -> dict[str, Any]:
+    _require_csrf(request, csrf_token)
+    try:
+        archive_bytes = base64.b64decode(payload.archive_base64, validate=True)
+    except (ValueError, base64.binascii.Error) as error:
+        raise HTTPException(status_code=400, detail="The badge archive is not valid base64.") from error
+    if len(archive_bytes) > 2_000_000:
+        raise HTTPException(status_code=413, detail="The badge archive must be 2 MB or smaller.")
+
+    supported_files: dict[str, bytes] = {}
+    try:
+        with zipfile.ZipFile(io.BytesIO(archive_bytes)) as archive:
+            entries = archive.infolist()
+            if len(entries) > 100:
+                raise HTTPException(status_code=400, detail="The badge archive contains too many files.")
+            for info in entries:
+                if info.is_dir():
+                    continue
+                file_name = info.filename.replace("\\", "/").rsplit("/", 1)[-1].lower()
+                if file_name not in set(BADGE_ASSET_FILES.values()):
+                    continue
+                if info.file_size > 512_000:
+                    raise HTTPException(status_code=413, detail=f"{file_name} is too large.")
+                image_data = archive.read(info)
+                if not image_data.startswith(b"\x89PNG\r\n\x1a\n"):
+                    raise HTTPException(status_code=400, detail=f"{file_name} must be a PNG image.")
+                supported_files[file_name] = image_data
+    except zipfile.BadZipFile as error:
+        raise HTTPException(status_code=400, detail="Upload a valid ZIP file containing the badge PNGs.") from error
+
+    if not supported_files:
+        raise HTTPException(
+            status_code=400,
+            detail="No supported badge PNGs were found. Expected administrator.png, moderator.png, tester.png, verified.png, and verifiedplus.png.",
+        )
+
+    guild_id = context.session.guild_id
+    saved_types: list[str] = []
+    for badge_type, file_name in BADGE_ASSET_FILES.items():
+        image_data = supported_files.get(file_name)
+        if image_data is None:
+            continue
+        asset = await db.scalar(
+            select(BadgeAsset)
+            .where(
+                BadgeAsset.guild_id == guild_id,
+                BadgeAsset.badge_type == badge_type,
+            )
+            .with_for_update()
+        )
+        if asset is None:
+            asset = BadgeAsset(
+                guild_id=guild_id,
+                badge_type=badge_type,
+                file_name=file_name,
+                content_type="image/png",
+                image_data=image_data,
+                updated_by=context.session.discord_user_id,
+            )
+            db.add(asset)
+        else:
+            asset.file_name = file_name
+            asset.content_type = "image/png"
+            asset.image_data = image_data
+            asset.updated_by = context.session.discord_user_id
+        saved_types.append(badge_type)
+
+    db.add(
+        AdminAuditLog(
+            guild_id=guild_id,
+            actor_discord_id=context.session.discord_user_id,
+            action="badge_assets_uploaded",
+            target_type="badge_assets",
+            target_id=str(guild_id),
+            details={"badge_types": saved_types},
+        )
+    )
+    await db.commit()
+    return await _admin_badge_payload(request, context, db)
+
+
+@router.post("/api/admin/badges")
+async def create_admin_badge_assignments(
+    payload: BadgeAssignmentRequest,
+    request: Request,
+    context: MemberContext = Depends(require_admin),
+    db: AsyncSession = Depends(get_session),
+    csrf_token: Optional[str] = Header(default=None, alias="X-CSRF-Token"),
+) -> dict[str, Any]:
+    _require_csrf(request, csrf_token)
+    guild_id = context.session.guild_id
+
+    roles = await _discord_request(request, f"/guilds/{guild_id}/roles")
+    if payload.target_type == "role":
+        valid_role_ids = {
+            int(role["id"])
+            for role in roles
+            if int(role["id"]) != guild_id
+        }
+        if payload.target_id not in valid_role_ids:
+            raise HTTPException(status_code=400, detail="Choose a role from this server.")
+    else:
+        target_member = await _current_member(request, guild_id, payload.target_id)
+        if target_member is None:
+            raise HTTPException(
+                status_code=404,
+                detail="The selected user is not a member of this Discord server.",
+            )
+
+    created_badges: list[str] = []
+    for badge_type in payload.badge_types:
+        existing = await db.scalar(
+            select(BadgeAssignment.id).where(
+                BadgeAssignment.guild_id == guild_id,
+                BadgeAssignment.target_type == payload.target_type,
+                BadgeAssignment.target_id == payload.target_id,
+                BadgeAssignment.badge_type == badge_type,
+            )
+        )
+        if existing is not None:
+            continue
+        db.add(
+            BadgeAssignment(
+                guild_id=guild_id,
+                target_type=payload.target_type,
+                target_id=payload.target_id,
+                badge_type=badge_type,
+                assigned_by=context.session.discord_user_id,
+            )
+        )
+        created_badges.append(badge_type)
+
+    if created_badges:
+        db.add(
+            AdminAuditLog(
+                guild_id=guild_id,
+                actor_discord_id=context.session.discord_user_id,
+                action="badges_assigned",
+                target_type=payload.target_type,
+                target_id=str(payload.target_id),
+                details={"badge_types": created_badges},
+            )
+        )
+    await db.commit()
+    return await _admin_badge_payload(request, context, db)
+
+
+@router.delete("/api/admin/badges/{assignment_id}")
+async def revoke_admin_badge_assignment(
+    assignment_id: UUID,
+    request: Request,
+    context: MemberContext = Depends(require_admin),
+    db: AsyncSession = Depends(get_session),
+    csrf_token: Optional[str] = Header(default=None, alias="X-CSRF-Token"),
+) -> dict[str, Any]:
+    _require_csrf(request, csrf_token)
+    assignment = await db.scalar(
+        select(BadgeAssignment)
+        .where(
+            BadgeAssignment.guild_id == context.session.guild_id,
+            BadgeAssignment.id == assignment_id,
+        )
+        .with_for_update()
+    )
+    if assignment is None:
+        raise HTTPException(status_code=404, detail="Badge assignment not found.")
+    details = {
+        "badge_type": assignment.badge_type,
+        "target_type": assignment.target_type,
+        "target_id": str(assignment.target_id),
+    }
+    await db.delete(assignment)
+    db.add(
+        AdminAuditLog(
+            guild_id=context.session.guild_id,
+            actor_discord_id=context.session.discord_user_id,
+            action="badge_revoked",
+            target_type=assignment.target_type,
+            target_id=str(assignment.target_id),
+            details=details,
+        )
+    )
+    await db.commit()
+    return await _admin_badge_payload(request, context, db)
+
+
+class BankSystemSettingsRequest(BaseModel):
+    bank_enabled: bool
+    maintenance_enabled: bool
+    allow_creation: bool
+    allow_transfers: bool
+    allow_invitations: bool
+    maintenance_message: str = Field(default=DEFAULT_BANK_MAINTENANCE_MESSAGE, max_length=500)
+
+
+@router.get("/api/admin/bank/settings")
+async def get_admin_bank_settings(
+    context: MemberContext = Depends(require_admin),
+) -> dict[str, Any]:
+    return await get_bank_system_controls(context.session.guild_id)
+
+
+@router.put("/api/admin/bank/settings")
+async def update_admin_bank_settings(
+    payload: BankSystemSettingsRequest,
+    request: Request,
+    context: MemberContext = Depends(require_admin),
+    db: AsyncSession = Depends(get_session),
+    csrf_token: Optional[str] = Header(default=None, alias="X-CSRF-Token"),
+) -> dict[str, Any]:
+    _require_csrf(request, csrf_token)
+    guild_id = context.session.guild_id
+    settings = await db.scalar(
+        select(BankSystemSettings)
+        .where(BankSystemSettings.guild_id == guild_id)
+        .with_for_update()
+    )
+    if settings is None:
+        settings = BankSystemSettings(guild_id=guild_id)
+        db.add(settings)
+
+    settings.bank_enabled = payload.bank_enabled
+    settings.maintenance_enabled = payload.maintenance_enabled
+    settings.allow_creation = payload.allow_creation
+    settings.allow_transfers = payload.allow_transfers
+    settings.allow_invitations = payload.allow_invitations
+    settings.maintenance_message = (
+        payload.maintenance_message.strip() or DEFAULT_BANK_MAINTENANCE_MESSAGE
+    )
+    settings.updated_by = context.session.discord_user_id
+    db.add(
+        AdminAuditLog(
+            guild_id=guild_id,
+            actor_discord_id=context.session.discord_user_id,
+            action="bank_settings_updated",
+            target_type="bank_system",
+            target_id=str(guild_id),
+            details={
+                "bank_enabled": settings.bank_enabled,
+                "maintenance_enabled": settings.maintenance_enabled,
+                "allow_creation": settings.allow_creation,
+                "allow_transfers": settings.allow_transfers,
+                "allow_invitations": settings.allow_invitations,
+            },
+        )
+    )
+    await db.commit()
+    return await get_bank_system_controls(guild_id)
 
 
 def _command_access_role_options(
@@ -2432,6 +2824,11 @@ async def set_member_balance(
         raise HTTPException(status_code=422, detail="Invalid Discord user ID.")
 
     guild_id = context.session.guild_id
+    try:
+        await ensure_bank_action_enabled(db, guild_id, "management")
+    except BankError as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
+
     target_member = await _current_member(request, guild_id, discord_user_id)
     if target_member is None:
         raise HTTPException(status_code=404, detail="The selected user is not a member of this Discord server.")

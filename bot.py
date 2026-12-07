@@ -13,6 +13,7 @@ from discord import app_commands
 from discord.ext import commands, tasks
 from sqlalchemy import func, select, update
 
+from badges import get_visible_badges_for_member, sync_badge_emojis
 from bank_images import center_crop_bank_banner
 from balance_access import (
     can_manage_balance_command_roles,
@@ -30,6 +31,7 @@ from challenges import (
 )
 from banks import (
     get_bank_directory_page,
+    get_bank_system_controls,
     BankLeaderboardEntry,
     BankMemberLeaderboardEntry,
     BankDetails,
@@ -988,6 +990,7 @@ class FihcoinBot(commands.Bot):
             command_prefix=commands.when_mentioned,
             intents=intents,
         )
+        self.badge_emoji_cache: dict[int, dict[str, discord.Emoji]] = {}
 
     async def setup_hook(self) -> None:
         await initialize_database()
@@ -1519,7 +1522,43 @@ async def before_dispatch_challenges() -> None:
     await bot.wait_until_ready()
 
 
-bank_group = app_commands.Group(
+class BankCommandGroup(app_commands.Group):
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        async def deny(message: str) -> bool:
+            if interaction.response.is_done():
+                await interaction.followup.send(message, ephemeral=True)
+            else:
+                await interaction.response.send_message(message, ephemeral=True)
+            return False
+
+        if interaction.guild is None:
+            return await deny("Banks are only available in a server.")
+
+        try:
+            controls = await get_bank_system_controls(interaction.guild.id)
+        except Exception:
+            logger.exception("Could not load bank controls for guild %s", interaction.guild.id)
+            return await deny("I couldn't verify the bank's current status. Please try again shortly.")
+
+        if not controls["bank_enabled"]:
+            return await deny("The bank has been shut down by an administrator.")
+        if controls["maintenance_enabled"]:
+            return await deny(
+                controls["maintenance_message"]
+                or "The bank is temporarily unavailable. Please try again later."
+            )
+
+        command_name = interaction.command.name if interaction.command else ""
+        if command_name == "create" and not controls["allow_creation"]:
+            return await deny("Creating new banks is currently disabled by administrators.")
+        if command_name in {"invite", "accept"} and not controls["allow_invitations"]:
+            return await deny("Bank invitations are currently disabled by administrators.")
+        if command_name in {"deposit", "withdraw"} and not controls["allow_transfers"]:
+            return await deny("Bank deposits and withdrawals are currently disabled by administrators.")
+        return True
+
+
+bank_group = BankCommandGroup(
     name="bank",
     description="Create and manage server banks.",
 )
@@ -3011,6 +3050,13 @@ bot.tree.add_command(bank_group)
 async def on_ready() -> None:
     if bot.user:
         logger.info("Logged in as %s (ID: %s)", bot.user, bot.user.id)
+    for guild in bot.guilds:
+        try:
+            emoji_map = await sync_badge_emojis(guild)
+            if isinstance(bot, FihcoinBot):
+                bot.badge_emoji_cache[guild.id] = emoji_map
+        except Exception:
+            logger.exception("Could not synchronize badge emojis for guild %s", guild.id)
 
 
 @bot.tree.command(name="ping", description="Check whether Fihcoin Bot is online.")
@@ -3705,6 +3751,28 @@ async def inventory(interaction: discord.Interaction) -> None:
     )
 
 
+async def _member_badge_display_suffix(member: discord.Member) -> str:
+    try:
+        badges = await get_visible_badges_for_member(
+            member.guild.id,
+            member.id,
+            [role.id for role in member.roles],
+        )
+    except Exception:
+        logger.exception("Could not load badges for Discord member %s", member.id)
+        return ""
+    emoji_map = bot.badge_emoji_cache.get(member.guild.id, {})
+    try:
+        emoji_map = await sync_badge_emojis(member.guild)
+        bot.badge_emoji_cache[member.guild.id] = emoji_map
+    except Exception:
+        logger.exception("Could not synchronize badge emojis for guild %s", member.guild.id)
+    return "".join(
+        f" {emoji_map[badge['type']] if badge['type'] in emoji_map else badge['emoji']}"
+        for badge in badges
+    )
+
+
 @bot.tree.command(
     name="balance",
     description="View your Fihcoin balance or look up another server member.",
@@ -3739,8 +3807,9 @@ async def balance(
         )
         return
 
+    badge_suffix = await _member_badge_display_suffix(target)
     view = EconomyProfileView(
-        heading=f"{target.mention}'s Fihcoin Balance",
+        heading=f"{target.mention}{badge_suffix}'s Fihcoin Balance",
         description="",
         balance_section=f"**Wallet:** **{wallet:,.2f} {FIHCOIN}**",
         avatar_url=target.display_avatar.url,
@@ -3783,13 +3852,14 @@ async def profile(
         )
         return
 
+    badge_suffix = await _member_badge_display_suffix(target)
     account_created = (
         f"<t:{int(created_at.timestamp())}:D>"
         if created_at is not None
         else "Unavailable"
     )
     view = EconomyProfileView(
-        heading=f"🎃 {target.display_name}'s Fihcoin Profile",
+        heading=f"🎃 {target.display_name}{badge_suffix}'s Fihcoin Profile",
         description="",
         description_sections=(
             f"**Member:** {target.mention}\n"

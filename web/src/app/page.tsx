@@ -77,6 +77,37 @@ type BankProfile = {
   balance: string;
 };
 type BankSummary = { id: string; name: string; owner_id: string; member_count: number };
+type BankSystemControls = {
+  bank_enabled: boolean;
+  maintenance_enabled: boolean;
+  allow_creation: boolean;
+  allow_transfers: boolean;
+  allow_invitations: boolean;
+  maintenance_message: string;
+};
+type BadgeDefinition = { type: string; label: string; emoji: string };
+type BadgeAssignment = {
+  id: string;
+  target_type: "user" | "role";
+  target_id: string;
+  target_name: string;
+  badge_type: string;
+  badge_label: string;
+  badge_emoji: string;
+  assigned_by: string;
+  created_at: string | null;
+};
+type BadgeAdminData = {
+  types: BadgeDefinition[];
+  roles: Array<{ id: string; name: string }>;
+  assignments: BadgeAssignment[];
+  assets: Record<string, { file_name: string; updated_at: string | null }>;
+};
+type MemberBadgeState = {
+  assigned_badges: BadgeDefinition[];
+  visible_badges: BadgeDefinition[];
+  hidden_badge_types: string[];
+};
 type BalanceCommandRole = { id: string; name: string; position: number; assigned: boolean };
 type EconomyTestAccess = { enabled: boolean; roles: BalanceCommandRole[] };
 type EconomyLogging = {
@@ -177,6 +208,19 @@ export default function Home() {
   const [overview, setOverview] = useState<AdminOverview | null>(null);
   const [members, setMembers] = useState<AdminMember[]>([]);
   const [banks, setBanks] = useState<BankSummary[]>([]);
+  const [bankControls, setBankControls] = useState<BankSystemControls | null>(null);
+  const [bankControlsError, setBankControlsError] = useState("");
+  const [badgeAdminData, setBadgeAdminData] = useState<BadgeAdminData | null>(null);
+  const [badgeAdminError, setBadgeAdminError] = useState("");
+  const [badgeTargetType, setBadgeTargetType] = useState<"user" | "role">("user");
+  const [badgeTargetId, setBadgeTargetId] = useState("");
+  const [selectedBadgeTypes, setSelectedBadgeTypes] = useState<string[]>(["verified"]);
+  const [badgeAssetArchive, setBadgeAssetArchive] = useState<File | null>(null);
+  const [bankVerificationUserId, setBankVerificationUserId] = useState("");
+  const [bankVerificationTypes, setBankVerificationTypes] = useState<string[]>(["bank-verified"]);
+  const [memberBadgeState, setMemberBadgeState] = useState<MemberBadgeState | null>(null);
+  const [hiddenBadgeTypes, setHiddenBadgeTypes] = useState<string[]>([]);
+  const [memberBadgeError, setMemberBadgeError] = useState("");
   const [commandRoles, setCommandRoles] = useState<BalanceCommandRole[]>([]);
   const [roleToAssign, setRoleToAssign] = useState("");
   const [commandRolesError, setCommandRolesError] = useState("");
@@ -251,6 +295,46 @@ export default function Home() {
     const data = await apiRequest<ShopManagementData>("/api/admin/shop");
     setShopItems(data.items);
     setShopRoles(data.roles);
+  }, []);
+
+
+  const reloadBankControls = useCallback(async () => {
+    setBankControlsError("");
+    try {
+      const settings = await apiRequest<BankSystemControls>("/api/admin/bank/settings");
+      setBankControls(settings);
+    } catch (requestError) {
+      setBankControls(null);
+      setBankControlsError(errorText(requestError));
+    }
+  }, []);
+
+
+  const reloadAdminBadges = useCallback(async () => {
+    setBadgeAdminError("");
+    try {
+      const data = await apiRequest<BadgeAdminData>("/api/admin/badges");
+      setBadgeAdminData(data);
+      setSelectedBadgeTypes((current) => current.filter((badgeType) =>
+        data.types.some((badge) => badge.type === badgeType)
+      ));
+    } catch (requestError) {
+      setBadgeAdminData(null);
+      setBadgeAdminError(errorText(requestError));
+    }
+  }, []);
+
+  const reloadMemberBadges = useCallback(async () => {
+    setMemberBadgeError("");
+    try {
+      const state = await apiRequest<MemberBadgeState>("/api/me/badges");
+      setMemberBadgeState(state);
+      setHiddenBadgeTypes(state.hidden_badge_types);
+    } catch (requestError) {
+      setMemberBadgeState(null);
+      setHiddenBadgeTypes([]);
+      setMemberBadgeError(errorText(requestError));
+    }
   }, []);
 
   const reloadCommandRoles = useCallback(async () => {
@@ -333,6 +417,7 @@ export default function Home() {
       setBankProfile(memberBank.bank);
       setBankName(memberBank.bank?.name || "");
       setBankDescription(memberBank.bank?.description || "");
+      await reloadMemberBadges();
       if (signedIn.can_manage_balance_command_roles) {
         await Promise.all([
           reloadCommandRoles(),
@@ -366,9 +451,14 @@ export default function Home() {
         ]);
         setOverview(adminOverview);
         setBanks(bankList.items);
+        await Promise.all([reloadBankControls(), reloadAdminBadges()]);
       } else {
         setOverview(null);
         setBanks([]);
+        setBankControls(null);
+        setBankControlsError("");
+        setBadgeAdminData(null);
+        setBadgeAdminError("");
       }
     } catch (requestError) {
       const sessionExpired = requestError instanceof ApiError && requestError.status === 401;
@@ -382,7 +472,7 @@ export default function Home() {
     } finally {
       setBusy(false);
     }
-  }, [loadShopData, reloadChallengeData, reloadCommandRoles, reloadEconomyLogging, reloadEconomyTestAccess]);
+  }, [loadShopData, reloadAdminBadges, reloadBankControls, reloadChallengeData, reloadCommandRoles, reloadEconomyLogging, reloadEconomyTestAccess, reloadMemberBadges]);
 
   useEffect(() => {
     void loadPage();
@@ -393,6 +483,146 @@ export default function Home() {
       setLoginMessage("This Discord account is not a member of the configured server.");
     }
   }, []);
+
+  async function assignBadges(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!auth || !badgeTargetId.trim() || selectedBadgeTypes.length === 0) return;
+    if (!/^\d{5,20}$/.test(badgeTargetId.trim())) {
+      setError("Enter a valid Discord ID.");
+      return;
+    }
+    setSaving(true);
+    setError("");
+    setNotice("");
+    try {
+      const data = await apiRequest<BadgeAdminData>("/api/admin/badges", {
+        method: "POST",
+        headers: { "X-CSRF-Token": auth.csrf_token },
+        body: JSON.stringify({
+          target_type: badgeTargetType,
+          target_id: badgeTargetId.trim(),
+          badge_types: selectedBadgeTypes,
+        }),
+      });
+      setBadgeAdminData(data);
+      setBadgeTargetId("");
+      setNotice("Badge assignments saved.");
+    } catch (requestError) {
+      setError(errorText(requestError));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+
+  async function verifyBankMember(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!auth || !bankVerificationUserId.trim() || bankVerificationTypes.length === 0) return;
+    if (!/^[0-9]{5,20}$/.test(bankVerificationUserId.trim())) {
+      setError("Enter a valid Discord ID.");
+      return;
+    }
+    setSaving(true);
+    setError("");
+    setNotice("");
+    try {
+      const data = await apiRequest<BadgeAdminData>("/api/admin/badges", {
+        method: "POST",
+        headers: { "X-CSRF-Token": auth.csrf_token },
+        body: JSON.stringify({
+          target_type: "user",
+          target_id: bankVerificationUserId.trim(),
+          badge_types: bankVerificationTypes,
+        }),
+      });
+      setBadgeAdminData(data);
+      setBankVerificationUserId("");
+      setNotice("Bank verification badges assigned.");
+    } catch (requestError) {
+      setError(errorText(requestError));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function uploadBadgeAssets(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!auth || !badgeAssetArchive) return;
+    if (badgeAssetArchive.size > 2_000_000) {
+      setError("The badge ZIP must be 2 MB or smaller.");
+      return;
+    }
+    setSaving(true);
+    setError("");
+    setNotice("");
+    try {
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => {
+          if (typeof reader.result === "string") resolve(reader.result);
+          else reject(new Error("Could not read the badge ZIP."));
+        };
+        reader.onerror = () => reject(new Error("Could not read the badge ZIP."));
+        reader.readAsDataURL(badgeAssetArchive);
+      });
+      const archiveBase64 = dataUrl.split(",", 2)[1];
+      if (!archiveBase64) throw new Error("The selected file could not be encoded.");
+      const data = await apiRequest<BadgeAdminData>("/api/admin/badges/assets", {
+        method: "PUT",
+        headers: { "X-CSRF-Token": auth.csrf_token },
+        body: JSON.stringify({ archive_base64: archiveBase64 }),
+      });
+      setBadgeAdminData(data);
+      setBadgeAssetArchive(null);
+      setNotice("Badge artwork imported. The bot will register the icons as server emojis when members next use /balance or /profile.");
+    } catch (requestError) {
+      setError(errorText(requestError));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function revokeBadge(assignment: BadgeAssignment) {
+    if (!auth) return;
+    if (!window.confirm("Revoke " + assignment.badge_label + " from " + assignment.target_name + "?")) return;
+    setSaving(true);
+    setError("");
+    setNotice("");
+    try {
+      const data = await apiRequest<BadgeAdminData>("/api/admin/badges/" + assignment.id, {
+        method: "DELETE",
+        headers: { "X-CSRF-Token": auth.csrf_token },
+      });
+      setBadgeAdminData(data);
+      setNotice(assignment.badge_label + " was revoked.");
+    } catch (requestError) {
+      setError(errorText(requestError));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function saveMemberBadgePreferences(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!auth) return;
+    setSaving(true);
+    setError("");
+    setNotice("");
+    try {
+      const state = await apiRequest<MemberBadgeState>("/api/me/badges", {
+        method: "PUT",
+        headers: { "X-CSRF-Token": auth.csrf_token },
+        body: JSON.stringify({ hidden_badge_types: hiddenBadgeTypes }),
+      });
+      setMemberBadgeState(state);
+      setHiddenBadgeTypes(state.hidden_badge_types);
+      setNotice("Your badge display preferences were saved.");
+    } catch (requestError) {
+      setError(errorText(requestError));
+    } finally {
+      setSaving(false);
+    }
+  }
 
   async function searchMembers(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -565,6 +795,28 @@ export default function Home() {
         const bankList = await apiRequest<{ items: BankSummary[] }>("/api/admin/banks");
         setBanks(bankList.items);
       }
+    } catch (requestError) {
+      setError(errorText(requestError));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function saveBankControls(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!auth || !bankControls) return;
+    setSaving(true);
+    setError("");
+    setNotice("");
+    try {
+      const saved = await apiRequest<BankSystemControls>("/api/admin/bank/settings", {
+        method: "PUT",
+        headers: { "X-CSRF-Token": auth.csrf_token },
+        body: JSON.stringify(bankControls),
+      });
+      setBankControls(saved);
+      setBankControlsError("");
+      setNotice("Bank controls saved. Operational changes apply to new bank actions immediately.");
     } catch (requestError) {
       setError(errorText(requestError));
     } finally {
@@ -978,6 +1230,13 @@ export default function Home() {
       setOverview(null);
       setBankProfile(null);
       setBanks([]);
+      setBankControls(null);
+      setBankControlsError("");
+      setBadgeAdminData(null);
+      setBadgeAdminError("");
+      setMemberBadgeState(null);
+      setHiddenBadgeTypes([]);
+      setMemberBadgeError("");
       setShopItems([]);
       setShopRoles([]);
       resetShopForm();
@@ -1028,6 +1287,8 @@ export default function Home() {
         <a className="nav-item" href="#activity"><span className="nav-icon">↗</span> Transactions</a>
         {(auth.is_admin || auth.can_manage_balance_command_roles || auth.can_manage_shop) && <div className="nav-label admin-label">MANAGEMENT</div>}
         {auth.is_admin && <a className="nav-item" href="#admin"><span className="nav-icon">⌘</span> Admin console</a>}
+        {auth.is_admin && <a className="nav-item" href="#bank-admin"><span className="nav-icon">🏦</span> Bank</a>}
+        {auth.is_admin && <a className="nav-item" href="#badge-admin"><span className="nav-icon">🏅</span> Badges</a>}
         {auth.can_manage_shop && <a className="nav-item" href="#shop"><span className="nav-icon">🛍</span> Shop management</a>}
         {auth.can_manage_balance_command_roles && <a className="nav-item" href="#balance-access"><span className="nav-icon">⌘</span> Access control</a>}
         <div className="sidebar-bottom">
@@ -1110,6 +1371,36 @@ export default function Home() {
           </> : <p className="muted">You are a member of this bank. Bank profile changes and disbanding are available to its owner in the dashboard.</p>}
         </section>
 
+
+        {memberBadgeState && memberBadgeState.assigned_badges.length > 0 && <section className="panel lookup-panel">
+          <div className="panel-heading">
+            <div><p className="eyebrow">PROFILE PRESENTATION</p><h3>Your badges</h3></div>
+            <span className="panel-symbol">🏅</span>
+          </div>
+          <p className="muted">These are the badges assigned to you. Choose which ones appear beside your name in the Discord <code>/balance</code> and <code>/profile</code> commands. You cannot grant or remove badges here.</p>
+          <form className="bank-form" onSubmit={(event) => void saveMemberBadgePreferences(event)}>
+            <div className="form-grid">
+              {memberBadgeState.assigned_badges.map((badge) => {
+                const isVisible = !hiddenBadgeTypes.includes(badge.type);
+                return <label className="economy-test-toggle" key={badge.type}>
+                  <input
+                    type="checkbox"
+                    checked={isVisible}
+                    onChange={(event) => setHiddenBadgeTypes((current) =>
+                      event.target.checked
+                        ? current.filter((type) => type !== badge.type)
+                        : [...current, badge.type]
+                    )}
+                  />
+                  <span><strong>{badge.emoji} {badge.label}</strong><small>{isVisible ? "Shown beside your Discord name." : "Hidden from your Discord profile display."}</small></span>
+                </label>;
+              })}
+            </div>
+            <div className="form-actions"><span>{memberBadgeState.assigned_badges.length} assigned badge(s)</span><button className="button primary" type="submit" disabled={saving}>{saving ? "Saving..." : "Save display preferences"}</button></div>
+          </form>
+        </section>}
+        {memberBadgeError && <div className="alert error page-alert">Could not load your badge settings: {memberBadgeError}</div>}
+
         <section id="activity" className="panel history-panel">
           <div className="panel-heading history-heading"><div><p className="eyebrow">LATEST ACTIVITY</p><h3>Transaction history</h3></div><span className="history-count">{transactions?.total ?? 0} records</span></div>
           {!transactions?.items.length ? <div className="empty-state"><span>◌</span><strong>No transactions yet</strong><p>Your economy activity will appear here.</p></div> : (
@@ -1138,6 +1429,137 @@ export default function Home() {
             <article><span>SHARED BANK VAULTS</span><strong>{money(overview.shared_bank_total)}</strong><small>Funds held in shared banks</small></article>
             <article><span>TRANSACTIONS · 24H</span><strong>{overview.transactions_24h.toLocaleString()}</strong><small>{money(overview.volume_24h)} transaction volume</small></article>
           </div>}
+
+          <article id="bank-admin" className="panel lookup-panel">
+            <div className="panel-heading">
+              <div><p className="eyebrow">BANK OPERATIONS</p><h3>Bank controls</h3></div>
+              <span className="admin-badge">{bankControls?.bank_enabled ? "BANK ONLINE" : "BANK SHUT DOWN"}</span>
+            </div>
+            <p className="muted">Control the shared-bank system for this server. Shutting down or placing the bank in maintenance mode blocks banking commands and new changes; existing balances, memberships, and transaction history are preserved.</p>
+            {bankControlsError
+              ? <div className="alert error"><span>Could not load bank controls: {bankControlsError}</span><button className="button secondary" type="button" onClick={() => void reloadBankControls()}>Retry</button></div>
+              : bankControls && <form className="bank-form" onSubmit={(event) => void saveBankControls(event)}>
+                  <div className="form-grid">
+                    <label className="economy-test-toggle">
+                      <input type="checkbox" checked={bankControls.bank_enabled} onChange={(event) => {
+                        if (!event.target.checked && !window.confirm("Shut down the bank system? Bank commands will be blocked, but balances and records will remain untouched.")) return;
+                        setBankControls({ ...bankControls, bank_enabled: event.target.checked });
+                      }} />
+                      <span><strong>Bank system enabled</strong><small>{bankControls.bank_enabled ? "Members can use the bank system, subject to the controls below." : "Emergency shutdown is enabled. All bank commands are blocked."}</small></span>
+                    </label>
+                    <label className="economy-test-toggle">
+                      <input type="checkbox" checked={bankControls.maintenance_enabled} onChange={(event) => setBankControls({ ...bankControls, maintenance_enabled: event.target.checked })} />
+                      <span><strong>Maintenance mode</strong><small>{bankControls.maintenance_enabled ? "Bank commands are temporarily paused." : "Maintenance mode is off."}</small></span>
+                    </label>
+                    <label className="economy-test-toggle">
+                      <input type="checkbox" checked={bankControls.allow_creation} onChange={(event) => setBankControls({ ...bankControls, allow_creation: event.target.checked })} />
+                      <span><strong>Allow bank creation</strong><small>Control whether members can create new banks.</small></span>
+                    </label>
+                    <label className="economy-test-toggle">
+                      <input type="checkbox" checked={bankControls.allow_transfers} onChange={(event) => setBankControls({ ...bankControls, allow_transfers: event.target.checked })} />
+                      <span><strong>Allow deposits and withdrawals</strong><small>Pause new transfers and owner approvals without changing existing vault balances.</small></span>
+                    </label>
+                    <label className="economy-test-toggle">
+                      <input type="checkbox" checked={bankControls.allow_invitations} onChange={(event) => setBankControls({ ...bankControls, allow_invitations: event.target.checked })} />
+                      <span><strong>Allow bank invitations</strong><small>Control sending and accepting bank invitations.</small></span>
+                    </label>
+                  </div>
+                  <label>Maintenance message<textarea value={bankControls.maintenance_message} maxLength={500} onChange={(event) => setBankControls({ ...bankControls, maintenance_message: event.target.value })} placeholder="Message shown while maintenance mode is enabled" /></label>
+                  <div className="form-actions"><span>Changes are logged to the admin audit history.</span><button className="button primary" type="submit" disabled={saving}>{saving ? "Saving..." : "Save bank settings"}</button></div>
+
+                </form>
+                <div className="access-role-list bank-verification">
+                  <h4>Bank verification</h4>
+                  <p className="muted">Verify an individual member and award Bank Verified or Bank Verified+. Verification is manual; bank membership alone never grants either badge.</p>
+                  <form className="bank-form" onSubmit={(event) => void verifyBankMember(event)}>
+                    <label>Member Discord ID<input value={bankVerificationUserId} onChange={(event) => setBankVerificationUserId(event.target.value)} inputMode="numeric" pattern="[0-9]{5,20}" maxLength={20} placeholder="Enter the member's Discord ID" required /></label>
+                    <div className="form-grid">
+                      <label className="economy-test-toggle"><input type="checkbox" checked={bankVerificationTypes.includes("bank-verified")} onChange={(event) => setBankVerificationTypes((current) => event.target.checked ? [...current.filter((type) => type !== "bank-verified"), "bank-verified"] : current.filter((type) => type !== "bank-verified"))} /><span><strong>🏦 Bank Verified</strong><small>Standard bank verification badge.</small></span></label>
+                      <label className="economy-test-toggle"><input type="checkbox" checked={bankVerificationTypes.includes("bank-verified-plus")} onChange={(event) => setBankVerificationTypes((current) => event.target.checked ? [...current.filter((type) => type !== "bank-verified-plus"), "bank-verified-plus"] : current.filter((type) => type !== "bank-verified-plus"))} /><span><strong>💎 Bank Verified+</strong><small>Enhanced bank verification badge.</small></span></label>
+                    </div>
+                    <div className="form-actions"><span>{bankVerificationTypes.length} verification badge(s) selected</span><button className="button primary" type="submit" disabled={saving || !bankVerificationUserId.trim() || bankVerificationTypes.length === 0}>{saving ? "Saving..." : "Verify member"}</button></div>
+                  </form>
+                  <h4>Individual bank verifications</h4>
+                  {(badgeAdminData?.assignments.filter((item) => item.target_type === "user" && item.badge_type.startsWith("bank-verified")) || []).length === 0
+                    ? <p className="muted">No individual bank verification badges assigned yet.</p>
+                    : badgeAdminData?.assignments.filter((item) => item.target_type === "user" && item.badge_type.startsWith("bank-verified")).map((assignment) => <div className="access-role-row" key={assignment.id}>
+                        <span><strong>{assignment.badge_emoji} {assignment.badge_label}</strong><small>{assignment.target_name} · ID {assignment.target_id}</small></span>
+                        <button className="button danger" type="button" onClick={() => void revokeBadge(assignment)} disabled={saving}>Revoke</button>
+                      </div>)}
+                </div>
+          </article>
+
+          <article id="badge-admin" className="panel lookup-panel">
+            <div className="panel-heading">
+              <div><p className="eyebrow">BADGE ASSIGNMENTS</p><h3>Manage member badges</h3></div>
+              <span className="panel-symbol">🏅</span>
+            </div>
+            <p className="muted">Grant one or more badges to an individual member or everyone with a selected Discord role. Only authorized Admin Console users can assign or revoke badges; members can only change their own display preferences.</p>
+            {badgeAdminError
+              ? <div className="alert error"><span>Could not load badges: {badgeAdminError}</span><button className="button secondary" type="button" onClick={() => void reloadAdminBadges()}>Retry</button></div>
+              : badgeAdminData && <>
+                <form className="bank-form" onSubmit={(event) => void assignBadges(event)}>
+                  <div className="form-grid">
+                    <label>Assign to
+                      <select value={badgeTargetType} onChange={(event) => {
+                        setBadgeTargetType(event.target.value as "user" | "role");
+                        setBadgeTargetId("");
+                      }}>
+                        <option value="user">Individual member</option>
+                        <option value="role">Discord role</option>
+                      </select>
+                    </label>
+                    {badgeTargetType === "role"
+                      ? <label>Discord role
+                          <select value={badgeTargetId} onChange={(event) => setBadgeTargetId(event.target.value)} required>
+                            <option value="">Choose a server role</option>
+                            {badgeAdminData.roles.map((role) => <option key={role.id} value={role.id}>{role.name}</option>)}
+                          </select>
+                        </label>
+                      : <label>Member Discord ID
+                          <input value={badgeTargetId} onChange={(event) => setBadgeTargetId(event.target.value)} inputMode="numeric" pattern="[0-9]{5,20}" maxLength={20} placeholder="Enter the member's Discord ID" required />
+                          <small>The member must belong to this Discord server.</small>
+                        </label>}
+                  </div>
+                  <div className="access-role-list">
+                    <h4>Select badge types</h4>
+                    <div className="form-grid">
+                      {badgeAdminData.types.map((badge) => <label className="economy-test-toggle" key={badge.type}>
+                        <input
+                          type="checkbox"
+                          checked={selectedBadgeTypes.includes(badge.type)}
+                          onChange={(event) => setSelectedBadgeTypes((current) =>
+                            event.target.checked
+                              ? [...current, badge.type]
+                              : current.filter((type) => type !== badge.type)
+                          )}
+                        />
+                        <span><strong>{badge.emoji} {badge.label}</strong><small>{badge.type}</small></span>
+                      </label>)}
+                    </div>
+                  </div>
+                  <div className="form-actions"><span>{selectedBadgeTypes.length} badge type(s) selected</span><button className="button primary" type="submit" disabled={saving || !badgeTargetId.trim() || selectedBadgeTypes.length === 0}>{saving ? "Saving..." : "Assign badges"}</button></div>
+                </form>
+
+                <div className="access-role-list">
+                  <h4>Badge icon artwork</h4>
+                  <p className="muted">Import your Discord Badges List ZIP. Supported PNGs: administrator, moderator, tester, verified, and verifiedplus. Bank Verified uses the Verified artwork, and Bank Verified+ uses Verified Plus artwork.</p>
+                  <form className="bank-form" onSubmit={(event) => void uploadBadgeAssets(event)}>
+                    <label>Badge icon ZIP<input type="file" accept=".zip,application/zip" onChange={(event) => setBadgeAssetArchive(event.target.files?.[0] || null)} required /></label>
+                    <div className="form-actions"><span>{Object.keys(badgeAdminData.assets || {}).length} of 7 badge artworks stored</span><button className="button secondary" type="submit" disabled={saving || !badgeAssetArchive}>{saving ? "Importing..." : "Import badge ZIP"}</button></div>
+                  </form>
+                </div>
+                <div className="access-role-list shop-item-list">
+                  <h4>Current assignments</h4>
+                  {badgeAdminData.assignments.length === 0
+                    ? <p className="muted">No badges have been assigned yet.</p>
+                    : badgeAdminData.assignments.map((assignment) => <div className="access-role-row" key={assignment.id}>
+                        <span><strong>{assignment.badge_emoji} {assignment.badge_label}</strong><small>{assignment.target_type === "role" ? "Discord role" : "Individual member"} · {assignment.target_name} · ID {assignment.target_id}</small></span>
+                        <button className="button danger" type="button" onClick={() => void revokeBadge(assignment)} disabled={saving}>{saving ? "Saving..." : "Revoke"}</button>
+                      </div>)}
+                </div>
+              </>}
+          </article>
           <article className="panel lookup-panel">
             <div className="panel-heading"><div><p className="eyebrow">MEMBER TOOLS</p><h3>Member lookup</h3></div><span className="panel-symbol">⌕</span></div>
             <p className="muted">Search current server members by name or Discord ID. You can set an exact wallet balance.</p>
