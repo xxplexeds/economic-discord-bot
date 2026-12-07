@@ -385,7 +385,7 @@ async def _discord_request(
         )
 
     client: aiohttp.ClientSession = request.app.state.http_session
-    ttl = _discord_cache_ttl(path)
+    ttl = _discord_cache_ttl(path) if request.method == "GET" else 0
     cache = getattr(request.app.state, "discord_get_cache", None)
     locks = getattr(request.app.state, "discord_get_cache_locks", None)
     cache_key = (path, tuple(sorted((params or {}).items())))
@@ -452,7 +452,7 @@ async def _discord_request(
         try:
             payload = await fetch_from_discord()
         except HTTPException:
-            if _can_use_stale_discord_cache(path, stale_payload):
+            if request.method == "GET" and _can_use_stale_discord_cache(path, stale_payload):
                 logger.warning("Serving the last successful channel list after a Discord API failure.")
                 return stale_payload
             raise
