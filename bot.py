@@ -1893,10 +1893,15 @@ def bank_details_view(
     *,
     requester_id: int,
     owner_badge_suffix: str = "",
+    member_badge_suffixes: dict[int, str] | None = None,
 ) -> discord.ui.LayoutView:
     bank = details.bank
     capacity = bank_capacity(bank.upgrade_level)
-    member_mentions = [f"<@{member_id}>" for member_id in details.member_discord_ids]
+    member_badge_suffixes = member_badge_suffixes or {}
+    member_mentions = [
+        f"<@{member_id}>{member_badge_suffixes.get(member_id, '')}"
+        for member_id in details.member_discord_ids
+    ]
     member_text = ", ".join(member_mentions) or "No members"
     if details.member_count > len(member_mentions):
         member_text += f" … and {details.member_count - len(member_mentions)} more"
@@ -2734,12 +2739,25 @@ async def bank_view(
         except discord.HTTPException:
             owner = discord.Object(id=details.bank.owner_discord_id)
     owner_badge_suffix = await _member_badge_display_suffix(interaction.guild, owner)
+    member_badge_suffixes: dict[int, str] = {}
+    for member_id in details.member_discord_ids:
+        member = interaction.guild.get_member(member_id)
+        if member is None:
+            try:
+                member = await interaction.guild.fetch_member(member_id)
+            except discord.HTTPException:
+                member = discord.Object(id=member_id)
+        member_badge_suffixes[member_id] = await _member_badge_display_suffix(
+            interaction.guild,
+            member,
+        )
     await interaction.followup.send(
         view=bank_details_view(
             interaction.guild,
             details,
             requester_id=interaction.user.id,
             owner_badge_suffix=owner_badge_suffix,
+            member_badge_suffixes=member_badge_suffixes,
         ),
         allowed_mentions=discord.AllowedMentions.none(),
     )
