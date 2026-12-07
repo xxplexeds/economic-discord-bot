@@ -3,7 +3,7 @@ from __future__ import annotations
 from typing import Any
 import logging
 
-from sqlalchemy import and_, or_, select
+from sqlalchemy import select
 
 from database import session_scope
 from models import BadgeAsset, BadgeAssignment, MemberBadgePreference
@@ -73,17 +73,27 @@ def build_badge_display_suffix(
     badges: list[dict[str, str]],
     emoji_map: dict[str, Any] | None = None,
 ) -> str:
-    """Render each visible badge beside a name, with a readable fallback label."""
-    available_emojis = emoji_map or {}
-    rendered: list[str] = []
-    for badge in badges:
-        badge_type = badge.get("type", "")
-        label = badge.get("label", "Badge")
-        # Prefer the explicitly configured server emoji. Uploaded artwork
-        # emojis are only a fallback for badge types without configured markup.
-        emoji = badge.get("emoji") or available_emojis.get(badge_type) or "🏷️"
-        rendered.append(f"{emoji} {label}")
-    return f"  {' · '.join(rendered)}" if rendered else ""
+    """Render only the primary badge emoji, without a label or extra badges."""
+    if not badges:
+        return ""
+    badge = badges[0]
+    badge_type = badge.get("type", "")
+    # Prefer the explicitly configured server emoji. Uploaded artwork
+    # emojis are only a fallback for badge types without configured markup.
+    emoji = badge.get("emoji") or (emoji_map or {}).get(badge_type) or "🏷️"
+    return f" {emoji}"
+
+
+def select_primary_badge_types(
+    user_badge_types: list[str] | set[str],
+    role_badge_types: list[str] | set[str],
+) -> list[str]:
+    """User-specific assignments override role-derived badges; show one badge."""
+    candidates = set(user_badge_types) or set(role_badge_types)
+    return [
+        badge_type for badge_type in BADGE_TYPES
+        if badge_type in candidates
+    ][:1]
 
 
 def badge_definitions() -> list[dict[str, str]]:
@@ -112,32 +122,24 @@ async def get_member_badge_state(
     role_ids: list[int] | set[int] | None = None,
 ) -> dict[str, Any]:
     safe_roles = sorted({int(role_id) for role_id in (role_ids or []) if int(role_id) > 0})
-    target_conditions = [
-        and_(
-            BadgeAssignment.target_type == "user",
-            BadgeAssignment.target_id == discord_user_id,
+    async with session_scope() as session:
+        user_result = await session.scalars(
+            select(BadgeAssignment.badge_type).where(
+                BadgeAssignment.guild_id == guild_id,
+                BadgeAssignment.target_type == "user",
+                BadgeAssignment.target_id == discord_user_id,
+            )
         )
-    ]
-    if safe_roles:
-        target_conditions.append(
-            and_(
+        role_result = await session.scalars(
+            select(BadgeAssignment.badge_type).where(
+                BadgeAssignment.guild_id == guild_id,
                 BadgeAssignment.target_type == "role",
                 BadgeAssignment.target_id.in_(safe_roles),
             )
-        )
-
-    async with session_scope() as session:
-        result = await session.scalars(
-            select(BadgeAssignment.badge_type).where(
-                BadgeAssignment.guild_id == guild_id,
-                or_(*target_conditions),
-            )
-        )
-        assigned = sorted(
-            set(result.all()),
-            key=lambda badge_type: list(BADGE_TYPES).index(badge_type)
-            if badge_type in BADGE_TYPES
-            else len(BADGE_TYPES),
+        ) if safe_roles else None
+        assigned = select_primary_badge_types(
+            set(user_result.all()),
+            set(role_result.all()) if role_result is not None else set(),
         )
         preference = await session.scalar(
             select(MemberBadgePreference).where(

@@ -44,7 +44,16 @@ class BankLeaderboardTests(unittest.TestCase):
             SimpleNamespace(name="Test Server"),
             BankDetails(self.bank, [100, 200], 2),
             requester_id=123,
+            owner_badge_suffix=" <:administrator:123>",
+            member_badge_suffixes={100: " <:administrator:123>", 200: " <:verified:456>"},
         )
+        rendered = "\n".join(
+            child.content
+            for child in view.children[0].children
+            if hasattr(child, "content")
+        )
+        self.assertIn("<@100> <:administrator:123>", rendered)
+        self.assertIn("<@200> <:verified:456>", rendered)
         action_row = next(
             child for child in view.children if isinstance(child, discord.ui.ActionRow)
         )
@@ -96,6 +105,7 @@ class BankLeaderboardTests(unittest.TestCase):
                 BankMemberLeaderboardEntry(200, Decimal("125.50")),
             ],
             total_count=2,
+            badge_suffixes={100: " <:administrator:123>", 200: " <:verified:456>"},
         )
         text = "\n".join(
             child.content
@@ -104,7 +114,8 @@ class BankLeaderboardTests(unittest.TestCase):
         )
         self.assertIn("<@100>", text)
         self.assertIn("2,000.00", text)
-        self.assertIn("<@200>", text)
+        self.assertIn("<@200> <:verified:456>", text)
+        self.assertIn("<@100> <:administrator:123>", text)
         self.assertIn("125.50", text)
         self.assertIn("wallet balance", text)
 

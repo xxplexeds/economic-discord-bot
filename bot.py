@@ -1628,6 +1628,7 @@ class BankMembersLeaderboardView(discord.ui.LayoutView):
         bank_name: str,
         entries: list[BankMemberLeaderboardEntry],
         total_count: int,
+        badge_suffixes: dict[int, str] | None = None,
     ) -> None:
         super().__init__(timeout=None)
         if not entries:
@@ -1635,11 +1636,13 @@ class BankMembersLeaderboardView(discord.ui.LayoutView):
         else:
             medals = ["🥇", "🥈", "🥉"]
             lines = []
+            badge_suffixes = badge_suffixes or {}
             for rank, entry in enumerate(entries, start=1):
                 member_id = entry.discord_user_id
                 balance = entry.total_balance
                 marker = medals[rank - 1] if rank <= 3 else f"**#{rank}**"
-                lines.append(f"{marker} <@{member_id}> — **{balance:,.2f} {FIHCOIN}**")
+                badge = badge_suffixes.get(member_id, "")
+                lines.append(f"{marker} <@{member_id}>{badge} — **{balance:,.2f} {FIHCOIN}**")
             rankings = "\n".join(lines)
             if total_count > len(entries):
                 rankings += f"\n-# Showing top {len(entries)} of {total_count:,} members"
@@ -1703,11 +1706,25 @@ class BankMembersLeaderboardButton(discord.ui.Button):
             )
             return
 
+        badge_suffixes: dict[int, str] = {}
+        for entry in entries:
+            member = interaction.guild.get_member(entry.discord_user_id)
+            if member is None:
+                try:
+                    member = await interaction.guild.fetch_member(entry.discord_user_id)
+                except discord.HTTPException:
+                    member = discord.Object(id=entry.discord_user_id)
+            badge_suffixes[entry.discord_user_id] = await _member_badge_display_suffix(
+                interaction.guild,
+                member,
+            )
+
         await interaction.followup.send(
             view=BankMembersLeaderboardView(
                 bank_name=self.bank_name,
                 entries=entries,
                 total_count=total_count,
+                badge_suffixes=badge_suffixes,
             ),
             ephemeral=True,
             allowed_mentions=discord.AllowedMentions.none(),
@@ -1875,10 +1892,16 @@ def bank_details_view(
     details: BankDetails,
     *,
     requester_id: int,
+    owner_badge_suffix: str = "",
+    member_badge_suffixes: dict[int, str] | None = None,
 ) -> discord.ui.LayoutView:
     bank = details.bank
     capacity = bank_capacity(bank.upgrade_level)
-    member_mentions = [f"<@{member_id}>" for member_id in details.member_discord_ids]
+    member_badge_suffixes = member_badge_suffixes or {}
+    member_mentions = [
+        f"<@{member_id}>{member_badge_suffixes.get(member_id, '')}"
+        for member_id in details.member_discord_ids
+    ]
     member_text = ", ".join(member_mentions) or "No members"
     if details.member_count > len(member_mentions):
         member_text += f" … and {details.member_count - len(member_mentions)} more"
@@ -1889,7 +1912,7 @@ def bank_details_view(
     )
     body = (
         f"{description}"
-        f"**Owner:** <@{bank.owner_discord_id}>\n"
+        f"**Owner:** <@{bank.owner_discord_id}>{owner_badge_suffix}\n"
         f"**Members ({details.member_count:,}):** {member_text}\n"
         f"**Vault:** {bank.balance:,.2f} {FIHCOIN} / "
         f"{capacity:,.2f} {FIHCOIN}\n"
@@ -2709,11 +2732,32 @@ async def bank_view(
         )
         await interaction.followup.send(message)
         return
+    owner = interaction.guild.get_member(details.bank.owner_discord_id)
+    if owner is None:
+        try:
+            owner = await interaction.guild.fetch_member(details.bank.owner_discord_id)
+        except discord.HTTPException:
+            owner = discord.Object(id=details.bank.owner_discord_id)
+    owner_badge_suffix = await _member_badge_display_suffix(interaction.guild, owner)
+    member_badge_suffixes: dict[int, str] = {}
+    for member_id in details.member_discord_ids:
+        member = interaction.guild.get_member(member_id)
+        if member is None:
+            try:
+                member = await interaction.guild.fetch_member(member_id)
+            except discord.HTTPException:
+                member = discord.Object(id=member_id)
+        member_badge_suffixes[member_id] = await _member_badge_display_suffix(
+            interaction.guild,
+            member,
+        )
     await interaction.followup.send(
         view=bank_details_view(
             interaction.guild,
             details,
             requester_id=interaction.user.id,
+            owner_badge_suffix=owner_badge_suffix,
+            member_badge_suffixes=member_badge_suffixes,
         ),
         allowed_mentions=discord.AllowedMentions.none(),
     )
@@ -3824,7 +3868,7 @@ async def balance(
 
     badge_suffix = await _member_badge_display_suffix(interaction.guild, target)
     view = EconomyProfileView(
-        heading=f"{target.mention}{badge_suffix}'s Fihcoin Balance",
+        heading=f"{target.mention}{badge_suffix} — Fihcoin Balance",
         description="",
         balance_section=f"**Wallet:** **{wallet:,.2f} {FIHCOIN}**",
         avatar_url=target.display_avatar.url,
@@ -3874,7 +3918,7 @@ async def profile(
         else "Unavailable"
     )
     view = EconomyProfileView(
-        heading=f"🎃 {target.display_name}{badge_suffix}'s Fihcoin Profile",
+        heading=f"{discord.utils.escape_markdown(target.display_name)}{badge_suffix} — Fihcoin Profile",
         description="",
         description_sections=(
             f"**Member:** {target.mention}\n"
