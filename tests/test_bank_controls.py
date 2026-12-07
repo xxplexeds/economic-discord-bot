@@ -4,6 +4,7 @@ from types import SimpleNamespace
 
 from banks import (
     DEFAULT_BANK_MAINTENANCE_MESSAGE,
+    BankError,
     bank_action_disabled_reason,
     ensure_bank_action_enabled,
 )
@@ -62,7 +63,7 @@ class BankActionGuardTests(unittest.TestCase):
         self.assertIsNone(bank_action_disabled_reason(config, "management"))
 
     def test_service_guard_rejects_a_disabled_action(self):
-        with self.assertRaisesRegex(Exception, "shut down"):
+        with self.assertRaisesRegex(BankError, "shut down"):
             asyncio.run(
                 ensure_bank_action_enabled(
                     FakeSession(make_settings(bank_enabled=False)),
