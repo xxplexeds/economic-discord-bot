@@ -376,7 +376,7 @@ async def _discord_request(
     if not bot_token:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Discord membership verification is not configured.",
+            detail="The API service is missing the DISCORD_TOKEN environment variable.",
         )
 
     client: aiohttp.ClientSession = request.app.state.http_session
