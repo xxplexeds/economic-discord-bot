@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any, Literal, Optional
+from time import monotonic
 from urllib.parse import urlencode, urlparse
 from uuid import UUID
 
@@ -302,6 +303,73 @@ def _require_csrf(request: Request, csrf_header: Optional[str]) -> None:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Invalid CSRF token.")
 
 
+def _discord_cache_ttl(path: str) -> int:
+    """Cache frequently reused, read-only guild metadata to avoid duplicate API calls."""
+    if path.endswith("/channels") or path.endswith("/roles"):
+        return 60
+    if "/members/" in path:
+        return 15
+    if path.startswith("/guilds/") and path.count("/") == 2:
+        return 60
+    return 0
+
+
+def _can_use_stale_discord_cache(path: str, payload: Any) -> bool:
+    """Only channel lists may fall back to stale data; they do not grant access."""
+    return path.endswith("/channels") and payload is not None
+
+
+def _discord_error_detail(
+    path: str,
+    status_code: int,
+    discord_code: Optional[int] = None,
+    retry_after: Optional[str] = None,
+) -> str:
+    if status_code == 401:
+        return (
+            "The dashboard's Discord bot token was rejected. Check that the API service's "
+            "DISCORD_TOKEN matches the active Fihcoin bot token. A raw token or a single 'Bot ' prefix is accepted."
+        )
+    if status_code == 403:
+        resource = (
+            "server channels" if path.endswith("/channels")
+            else "server roles" if path.endswith("/roles")
+            else "server membership" if "/members/" in path
+            else "the configured Discord server"
+        )
+        if discord_code == 50001:
+            return (
+                f"The Fihcoin bot cannot access {resource}. Confirm it is still in the configured "
+                "server and can view the channels you want to use."
+            )
+        if discord_code == 50013:
+            return (
+                f"The Fihcoin bot is missing a Discord permission needed to access {resource}. "
+                "Review its server and channel permissions."
+            )
+        return (
+            f"Discord denied access to {resource}. Confirm the Fihcoin bot is in the configured "
+            "server and has permission to view the relevant channels."
+        )
+    if status_code == 404:
+        return (
+            "Discord could not find the configured server or requested resource. "
+            "Check RELEASE_GUILD_ID / DISCORD_GUILD_ID."
+        )
+    if status_code == 429:
+        wait = f" Retry after {retry_after} seconds." if retry_after else " Please retry shortly."
+        return "Discord is rate-limiting this dashboard request." + wait
+    if status_code >= 500:
+        return "Discord is temporarily unavailable. Please retry shortly."
+    resource = (
+        "server channels" if path.endswith("/channels")
+        else "server roles" if path.endswith("/roles")
+        else "server membership" if "/members/" in path
+        else "Discord server data"
+    )
+    return f"Could not load {resource} from Discord (HTTP {status_code})."
+
+
 async def _discord_request(
     request: Request,
     path: str,
@@ -313,31 +381,92 @@ async def _discord_request(
     if not bot_token:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Discord membership verification is not configured.",
+            detail="The API service is missing the DISCORD_TOKEN environment variable.",
         )
 
     client: aiohttp.ClientSession = request.app.state.http_session
-    try:
-        async with client.get(
-            f"{DISCORD_API}{path}",
-            headers={"Authorization": f"Bot {bot_token}"},
-            params=params,
-        ) as response:
-            if response.status == 404 and not_found_ok:
-                return None
-            if response.status >= 400:
-                logger.warning("Discord API membership check failed with HTTP %s.", response.status)
-                raise HTTPException(
-                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                    detail="Could not verify current Discord server membership.",
-                )
-            return await response.json()
-    except (aiohttp.ClientError, asyncio.TimeoutError):
-        logger.exception("Could not reach Discord while verifying dashboard access.")
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Discord membership verification is temporarily unavailable.",
-        )
+    ttl = _discord_cache_ttl(path) if request.method == "GET" else 0
+    cache = getattr(request.app.state, "discord_get_cache", None)
+    locks = getattr(request.app.state, "discord_get_cache_locks", None)
+    cache_key = (path, tuple(sorted((params or {}).items())))
+
+    async def fetch_from_discord() -> Any:
+        try:
+            async with client.get(
+                f"{DISCORD_API}{path}",
+                headers={"Authorization": f"Bot {bot_token.removeprefix('Bot ').strip()}"},
+                params=params,
+            ) as response:
+                if response.status == 404 and not_found_ok:
+                    return None
+                if response.status >= 400:
+                    payload: dict[str, Any] = {}
+                    try:
+                        response_payload = await response.json(content_type=None)
+                        if isinstance(response_payload, dict):
+                            payload = response_payload
+                    except (aiohttp.ContentTypeError, json.JSONDecodeError, ValueError):
+                        pass
+                    discord_code = payload.get("code")
+                    retry_after = response.headers.get("Retry-After")
+                    logger.warning(
+                        "Discord GET %s failed: HTTP %s, Discord code %s, message %s",
+                        path,
+                        response.status,
+                        discord_code,
+                        payload.get("message", "unavailable"),
+                    )
+                    raise HTTPException(
+                        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                        detail=_discord_error_detail(
+                            path,
+                            response.status,
+                            discord_code if isinstance(discord_code, int) else None,
+                            retry_after,
+                        ),
+                    )
+                return await response.json()
+        except HTTPException:
+            raise
+        except (aiohttp.ClientError, asyncio.TimeoutError):
+            logger.exception("Could not reach Discord while requesting %s.", path)
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Discord is temporarily unreachable. Please retry shortly.",
+            )
+
+    if ttl <= 0 or cache is None or locks is None:
+        return await fetch_from_discord()
+
+    lock = locks.setdefault(cache_key, asyncio.Lock())
+    async with lock:
+        stale_payload = None
+        cached = cache.get(cache_key)
+        if cached is not None:
+            expires_at, cached_payload = cached
+            if expires_at > monotonic():
+                return cached_payload
+            stale_payload = cached_payload
+            cache.pop(cache_key, None)
+
+        try:
+            payload = await fetch_from_discord()
+        except HTTPException:
+            if request.method == "GET" and _can_use_stale_discord_cache(path, stale_payload):
+                logger.warning("Serving the last successful channel list after a Discord API failure.")
+                cache[cache_key] = (monotonic() + 15, stale_payload)
+                return stale_payload
+            raise
+        cache[cache_key] = (monotonic() + ttl, payload)
+        if len(cache) > 512:
+            now = monotonic()
+            expired_keys = [
+                key for key, (expires_at, _) in cache.items()
+                if expires_at <= now
+            ]
+            for key in expired_keys:
+                cache.pop(key, None)
+        return payload
 
 
 async def _current_member(request: Request, guild_id: int, discord_user_id: int) -> Optional[dict[str, Any]]:

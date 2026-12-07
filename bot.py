@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import time
 from decimal import Decimal, InvalidOperation
 from io import BytesIO
 from typing import Literal, Optional
@@ -13,7 +14,7 @@ from discord import app_commands
 from discord.ext import commands, tasks
 from sqlalchemy import func, select, update
 
-from badges import get_visible_badges_for_member, sync_badge_emojis
+from badges import build_badge_display_suffix, get_visible_badges_for_member, sync_badge_emojis
 from bank_images import center_crop_bank_banner
 from balance_access import (
     can_manage_balance_command_roles,
@@ -991,6 +992,7 @@ class FihcoinBot(commands.Bot):
             intents=intents,
         )
         self.badge_emoji_cache: dict[int, dict[str, discord.Emoji]] = {}
+        self.badge_emoji_sync_at: dict[int, float] = {}
 
     async def setup_hook(self) -> None:
         await initialize_database()
@@ -3055,6 +3057,7 @@ async def on_ready() -> None:
             emoji_map = await sync_badge_emojis(guild)
             if isinstance(bot, FihcoinBot):
                 bot.badge_emoji_cache[guild.id] = emoji_map
+                bot.badge_emoji_sync_at[guild.id] = time.monotonic()
         except Exception:
             logger.exception("Could not synchronize badge emojis for guild %s", guild.id)
 
@@ -3751,27 +3754,37 @@ async def inventory(interaction: discord.Interaction) -> None:
     )
 
 
-async def _member_badge_display_suffix(member: discord.Member) -> str:
+async def _member_badge_display_suffix(
+    guild: discord.Guild,
+    member: discord.abc.User,
+) -> str:
+    role_ids = [
+        int(getattr(role, "id"))
+        for role in getattr(member, "roles", ())
+        if getattr(role, "id", None) is not None
+    ]
     try:
         badges = await get_visible_badges_for_member(
-            member.guild.id,
+            guild.id,
             member.id,
-            [role.id for role in member.roles],
+            role_ids,
         )
     except Exception:
         logger.exception("Could not load badges for Discord member %s", member.id)
         return ""
-    emoji_map = bot.badge_emoji_cache.get(member.guild.id, {})
-    try:
-        emoji_map = await sync_badge_emojis(member.guild)
-        bot.badge_emoji_cache[member.guild.id] = emoji_map
-    except Exception:
-        logger.exception("Could not synchronize badge emojis for guild %s", member.guild.id)
-    return "".join(
-        f" {emoji_map[badge['type']] if badge['type'] in emoji_map else badge['emoji']}"
-        for badge in badges
-    )
 
+    emoji_map = bot.badge_emoji_cache.get(guild.id, {})
+    last_sync = bot.badge_emoji_sync_at.get(guild.id, 0.0)
+    if guild.id not in bot.badge_emoji_cache or time.monotonic() - last_sync >= 300:
+        try:
+            emoji_map = await sync_badge_emojis(guild)
+            bot.badge_emoji_cache[guild.id] = emoji_map
+        except Exception:
+            logger.exception("Could not synchronize badge emojis for guild %s", guild.id)
+        finally:
+            bot.badge_emoji_sync_at[guild.id] = time.monotonic()
+
+    return build_badge_display_suffix(badges, emoji_map)
 
 @bot.tree.command(
     name="balance",
@@ -3807,7 +3820,7 @@ async def balance(
         )
         return
 
-    badge_suffix = await _member_badge_display_suffix(target)
+    badge_suffix = await _member_badge_display_suffix(interaction.guild, target)
     view = EconomyProfileView(
         heading=f"{target.mention}{badge_suffix}'s Fihcoin Balance",
         description="",
@@ -3852,7 +3865,7 @@ async def profile(
         )
         return
 
-    badge_suffix = await _member_badge_display_suffix(target)
+    badge_suffix = await _member_badge_display_suffix(interaction.guild, target)
     account_created = (
         f"<t:{int(created_at.timestamp())}:D>"
         if created_at is not None

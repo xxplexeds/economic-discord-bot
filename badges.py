@@ -69,6 +69,23 @@ async def sync_badge_emojis(guild: Any) -> dict[str, Any]:
     return available
 
 
+def build_badge_display_suffix(
+    badges: list[dict[str, str]],
+    emoji_map: dict[str, Any] | None = None,
+) -> str:
+    """Render each visible badge beside a name, with a readable fallback label."""
+    available_emojis = emoji_map or {}
+    rendered: list[str] = []
+    for badge in badges:
+        badge_type = badge.get("type", "")
+        label = badge.get("label", "Badge")
+        emoji = available_emojis.get(badge_type)
+        if emoji is None:
+            emoji = badge.get("emoji", "🏷️")
+        rendered.append(f"{emoji} {label}")
+    return f"  {' · '.join(rendered)}" if rendered else ""
+
+
 def badge_definitions() -> list[dict[str, str]]:
     return [
         {"type": badge_type, **definition}

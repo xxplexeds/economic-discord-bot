@@ -24,6 +24,8 @@ async def lifespan(_: FastAPI):
         timeout=aiohttp.ClientTimeout(total=10)
     )
     app.state.http_session = http_session
+    app.state.discord_get_cache = {}
+    app.state.discord_get_cache_locks = {}
     try:
         yield
     finally:
