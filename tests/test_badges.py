@@ -1,6 +1,6 @@
 import unittest
 
-from badges import BADGE_TYPES, badge_definitions, build_visible_badges
+from badges import BADGE_TYPES, badge_definitions, build_badge_display_suffix, build_visible_badges
 
 
 class BadgeDisplayTests(unittest.TestCase):
@@ -26,6 +26,19 @@ class BadgeDisplayTests(unittest.TestCase):
             [badge["type"] for badge in visible],
             ["verified", "bank-verified"],
         )
+
+    def test_badge_display_includes_readable_fallback_labels(self):
+        suffix = build_badge_display_suffix(
+            [{"type": "verified", "label": "Verified", "emoji": "✅"}]
+        )
+        self.assertEqual(suffix, "  ✅ Verified")
+
+    def test_custom_badge_emoji_is_rendered_with_its_label(self):
+        suffix = build_badge_display_suffix(
+            [{"type": "verified", "label": "Verified", "emoji": "✅"}],
+            {"verified": "<:fih_badge_verified:123456789>"},
+        )
+        self.assertEqual(suffix, "  <:fih_badge_verified:123456789> Verified")
 
     def test_members_can_hide_badges_without_removing_assignments(self):
         assigned = ["administrator", "verified", "bank-verified-plus"]
