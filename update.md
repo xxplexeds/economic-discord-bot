@@ -297,3 +297,10 @@ This file records project decisions, implementation changes, and setup milestone
 
 ### Not implemented / follow-up
 - ...
+
+
+## 2026-12-06 — Fix dashboard TypeScript build after PR #28
+- Removed stale `setBankControls` and `setBankControlsError` calls from the sign-out reset path; the current per-bank controls use the `banks` state and no longer define those legacy state setters.
+- Kept the per-bank dropdown workflow and member badge User ID form unchanged.
+- Railway reported a TypeScript error for the undefined setter; this change addresses that specific build blocker.
+- Production build has not yet been run in this environment.
