@@ -1160,6 +1160,11 @@ export default function Home() {
       setBanks([]);
       setBankControls(null);
       setBankControlsError("");
+      setBadgeAdminData(null);
+      setBadgeAdminError("");
+      setMemberBadgeState(null);
+      setHiddenBadgeTypes([]);
+      setMemberBadgeError("");
       setShopItems([]);
       setShopRoles([]);
       resetShopForm();
@@ -1211,6 +1216,7 @@ export default function Home() {
         {(auth.is_admin || auth.can_manage_balance_command_roles || auth.can_manage_shop) && <div className="nav-label admin-label">MANAGEMENT</div>}
         {auth.is_admin && <a className="nav-item" href="#admin"><span className="nav-icon">⌘</span> Admin console</a>}
         {auth.is_admin && <a className="nav-item" href="#bank-admin"><span className="nav-icon">🏦</span> Bank</a>}
+        {auth.is_admin && <a className="nav-item" href="#badge-admin"><span className="nav-icon">🏅</span> Badges</a>}
         {auth.can_manage_shop && <a className="nav-item" href="#shop"><span className="nav-icon">🛍</span> Shop management</a>}
         {auth.can_manage_balance_command_roles && <a className="nav-item" href="#balance-access"><span className="nav-icon">⌘</span> Access control</a>}
         <div className="sidebar-bottom">
@@ -1293,6 +1299,36 @@ export default function Home() {
           </> : <p className="muted">You are a member of this bank. Bank profile changes and disbanding are available to its owner in the dashboard.</p>}
         </section>
 
+
+        {memberBadgeState && memberBadgeState.assigned_badges.length > 0 && <section className="panel lookup-panel">
+          <div className="panel-heading">
+            <div><p className="eyebrow">PROFILE PRESENTATION</p><h3>Your badges</h3></div>
+            <span className="panel-symbol">🏅</span>
+          </div>
+          <p className="muted">These are the badges assigned to you. Choose which ones appear beside your name in the Discord <code>/balance</code> and <code>/profile</code> commands. You cannot grant or remove badges here.</p>
+          <form className="bank-form" onSubmit={(event) => void saveMemberBadgePreferences(event)}>
+            <div className="form-grid">
+              {memberBadgeState.assigned_badges.map((badge) => {
+                const isVisible = !hiddenBadgeTypes.includes(badge.type);
+                return <label className="economy-test-toggle" key={badge.type}>
+                  <input
+                    type="checkbox"
+                    checked={isVisible}
+                    onChange={(event) => setHiddenBadgeTypes((current) =>
+                      event.target.checked
+                        ? current.filter((type) => type !== badge.type)
+                        : [...current, badge.type]
+                    )}
+                  />
+                  <span><strong>{badge.emoji} {badge.label}</strong><small>{isVisible ? "Shown beside your Discord name." : "Hidden from your Discord profile display."}</small></span>
+                </label>;
+              })}
+            </div>
+            <div className="form-actions"><span>{memberBadgeState.assigned_badges.length} assigned badge(s)</span><button className="button primary" type="submit" disabled={saving}>{saving ? "Saving..." : "Save display preferences"}</button></div>
+          </form>
+        </section>}
+        {memberBadgeError && <div className="alert error page-alert">Could not load your badge settings: {memberBadgeError}</div>}
+
         <section id="activity" className="panel history-panel">
           <div className="panel-heading history-heading"><div><p className="eyebrow">LATEST ACTIVITY</p><h3>Transaction history</h3></div><span className="history-count">{transactions?.total ?? 0} records</span></div>
           {!transactions?.items.length ? <div className="empty-state"><span>◌</span><strong>No transactions yet</strong><p>Your economy activity will appear here.</p></div> : (
@@ -1359,6 +1395,69 @@ export default function Home() {
                   <label>Maintenance message<textarea value={bankControls.maintenance_message} maxLength={500} onChange={(event) => setBankControls({ ...bankControls, maintenance_message: event.target.value })} placeholder="Message shown while maintenance mode is enabled" /></label>
                   <div className="form-actions"><span>Changes are logged to the admin audit history.</span><button className="button primary" type="submit" disabled={saving}>{saving ? "Saving..." : "Save bank settings"}</button></div>
                 </form>}
+          </article>
+
+          <article id="badge-admin" className="panel lookup-panel">
+            <div className="panel-heading">
+              <div><p className="eyebrow">BADGE ASSIGNMENTS</p><h3>Manage member badges</h3></div>
+              <span className="panel-symbol">🏅</span>
+            </div>
+            <p className="muted">Grant one or more badges to an individual member or everyone with a selected Discord role. Only authorized Admin Console users can assign or revoke badges; members can only change their own display preferences.</p>
+            {badgeAdminError
+              ? <div className="alert error"><span>Could not load badges: {badgeAdminError}</span><button className="button secondary" type="button" onClick={() => void reloadAdminBadges()}>Retry</button></div>
+              : badgeAdminData && <>
+                <form className="bank-form" onSubmit={(event) => void assignBadges(event)}>
+                  <div className="form-grid">
+                    <label>Assign to
+                      <select value={badgeTargetType} onChange={(event) => {
+                        setBadgeTargetType(event.target.value as "user" | "role");
+                        setBadgeTargetId("");
+                      }}>
+                        <option value="user">Individual member</option>
+                        <option value="role">Discord role</option>
+                      </select>
+                    </label>
+                    {badgeTargetType === "role"
+                      ? <label>Discord role
+                          <select value={badgeTargetId} onChange={(event) => setBadgeTargetId(event.target.value)} required>
+                            <option value="">Choose a server role</option>
+                            {badgeAdminData.roles.map((role) => <option key={role.id} value={role.id}>{role.name}</option>)}
+                          </select>
+                        </label>
+                      : <label>Member Discord ID
+                          <input value={badgeTargetId} onChange={(event) => setBadgeTargetId(event.target.value)} inputMode="numeric" pattern="[0-9]{5,20}" maxLength={20} placeholder="Enter the member's Discord ID" required />
+                          <small>The member must belong to this Discord server.</small>
+                        </label>}
+                  </div>
+                  <div className="access-role-list">
+                    <h4>Select badge types</h4>
+                    <div className="form-grid">
+                      {badgeAdminData.types.map((badge) => <label className="economy-test-toggle" key={badge.type}>
+                        <input
+                          type="checkbox"
+                          checked={selectedBadgeTypes.includes(badge.type)}
+                          onChange={(event) => setSelectedBadgeTypes((current) =>
+                            event.target.checked
+                              ? [...current, badge.type]
+                              : current.filter((type) => type !== badge.type)
+                          )}
+                        />
+                        <span><strong>{badge.emoji} {badge.label}</strong><small>{badge.type}</small></span>
+                      </label>)}
+                    </div>
+                  </div>
+                  <div className="form-actions"><span>{selectedBadgeTypes.length} badge type(s) selected</span><button className="button primary" type="submit" disabled={saving || !badgeTargetId.trim() || selectedBadgeTypes.length === 0}>{saving ? "Saving..." : "Assign badges"}</button></div>
+                </form>
+                <div className="access-role-list shop-item-list">
+                  <h4>Current assignments</h4>
+                  {badgeAdminData.assignments.length === 0
+                    ? <p className="muted">No badges have been assigned yet.</p>
+                    : badgeAdminData.assignments.map((assignment) => <div className="access-role-row" key={assignment.id}>
+                        <span><strong>{assignment.badge_emoji} {assignment.badge_label}</strong><small>{assignment.target_type === "role" ? "Discord role" : "Individual member"} · {assignment.target_name} · ID {assignment.target_id}</small></span>
+                        <button className="button danger" type="button" onClick={() => void revokeBadge(assignment)} disabled={saving}>{saving ? "Saving..." : "Revoke"}</button>
+                      </div>)}
+                </div>
+              </>}
           </article>
           <article className="panel lookup-panel">
             <div className="panel-heading"><div><p className="eyebrow">MEMBER TOOLS</p><h3>Member lookup</h3></div><span className="panel-symbol">⌕</span></div>
