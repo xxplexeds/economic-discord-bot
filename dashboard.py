@@ -1220,12 +1220,46 @@ async def list_guild_banks(
                 "name": bank.name,
                 "owner_id": str(bank.owner_discord_id),
                 "member_count": member_count,
+                "admin_status": bank.admin_status,
             }
             for bank, member_count in rows.all()
         ]
     return {"items": items}
 
 
+
+
+class BankAdminStatusRequest(BaseModel):
+    status: Literal["verified", "verified_plus", "suspended"]
+
+
+@router.put("/api/admin/banks/{bank_id}/status")
+async def update_admin_bank_status(
+    bank_id: UUID,
+    payload: BankAdminStatusRequest,
+    request: Request,
+    context: MemberContext = Depends(require_admin),
+    db: AsyncSession = Depends(get_session),
+    csrf_token: Optional[str] = Header(default=None, alias="X-CSRF-Token"),
+) -> dict[str, Any]:
+    _require_csrf(request, csrf_token)
+    bank = await db.scalar(
+        select(Bank).where(Bank.id == bank_id, Bank.guild_id == context.session.guild_id).with_for_update()
+    )
+    if bank is None:
+        raise HTTPException(status_code=404, detail="That bank was not found in this server.")
+    previous_status = bank.admin_status
+    bank.admin_status = payload.status
+    db.add(AdminAuditLog(
+        guild_id=context.session.guild_id,
+        actor_discord_id=context.session.discord_user_id,
+        action="bank_status_updated",
+        target_type="bank",
+        target_id=str(bank.id),
+        details={"bank_name": bank.name, "previous_status": previous_status, "new_status": payload.status},
+    ))
+    await db.commit()
+    return {"id": str(bank.id), "name": bank.name, "admin_status": bank.admin_status}
 
 
 class BadgeAssetsArchiveRequest(BaseModel):
