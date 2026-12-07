@@ -5,7 +5,7 @@ from typing import Any
 from sqlalchemy import and_, or_, select
 
 from database import session_scope
-from models import BadgeAssignment, MemberBadgePreference
+from models import BadgeAsset, BadgeAssignment, MemberBadgePreference
 
 
 BADGE_TYPES: dict[str, dict[str, str]] = {
@@ -17,6 +17,44 @@ BADGE_TYPES: dict[str, dict[str, str]] = {
     "bank-verified": {"label": "Bank Verified", "emoji": "🏦"},
     "bank-verified-plus": {"label": "Bank Verified+", "emoji": "💎"},
 }
+
+
+BADGE_ASSET_FILES: dict[str, str] = {
+    "administrator": "administrator.png",
+    "moderator": "moderator.png",
+    "tester": "tester.png",
+    "verified": "verified.png",
+    "verified-plus": "verifiedplus.png",
+    "bank-verified": "verified.png",
+    "bank-verified-plus": "verifiedplus.png",
+}
+
+
+async def get_badge_assets(guild_id: int) -> dict[str, bytes]:
+    async with session_scope() as session:
+        rows = await session.scalars(
+            select(BadgeAsset).where(BadgeAsset.guild_id == guild_id)
+        )
+        return {row.badge_type: row.image_data for row in rows}
+
+
+async def sync_badge_emojis(guild: Any) -> dict[str, Any]:
+    """Create missing server emojis for uploaded badge art, returning what is available."""
+    assets = await get_badge_assets(guild.id)
+    available: dict[str, Any] = {}
+    for badge_type, image_data in assets.items():
+        if badge_type not in BADGE_TYPES or not image_data:
+            continue
+        emoji_name = f"fih_badge_{badge_type.replace('-', '_')}"
+        emoji = next((item for item in guild.emojis if item.name == emoji_name), None)
+        if emoji is None:
+            emoji = await guild.create_custom_emoji(
+                name=emoji_name,
+                image=image_data,
+                reason="Register Fihcoin profile badge artwork",
+            )
+        available[badge_type] = emoji
+    return available
 
 
 def badge_definitions() -> list[dict[str, str]]:
