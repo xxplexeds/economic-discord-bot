@@ -1396,9 +1396,11 @@ export default function Home() {
               <span className="admin-badge">{banks.length.toLocaleString()} BANKS</span>
             </div>
             <p className="muted">Select an individual bank and choose its status. Verified and Verified+ mark the bank as trusted; Suspend blocks member actions for that bank without changing its vault balance or history.</p>
-            {banks.length === 0
-              ? <p className="muted">There are no banks to manage yet.</p>
-              : <form className="bank-form" onSubmit={(event) => void updateBankAdminStatus(event)}>
+            {bankAdminError
+              ? <div className="alert error"><span>Could not load banks: {bankAdminError}</span><button className="button secondary" type="button" onClick={() => void reloadAdminBanks()}>Retry</button></div>
+              : banks.length === 0
+                ? <p className="muted">There are no banks to manage yet.</p>
+                : <form className="bank-form" onSubmit={(event) => void updateBankAdminStatus(event)}>
                   <label>Bank
                     <select value={selectedAdminBankId} onChange={(event) => setSelectedAdminBankId(event.target.value)} required>
                       <option value="">Choose a bank</option>
