@@ -43,6 +43,7 @@ class Bank(Base):
     name: Mapped[str] = mapped_column(String(32), nullable=False)
     normalized_name: Mapped[str] = mapped_column(String(64), nullable=False)
     owner_discord_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    admin_status: Mapped[str] = mapped_column(String(16), nullable=False, default="unverified", server_default="unverified")
     description: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     banner_url: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     logo_url: Mapped[Optional[str]] = mapped_column(Text, nullable=True)

@@ -88,6 +88,9 @@ async def initialize_database() -> None:
         )
         await connection.run_sync(Base.metadata.create_all)
         await connection.execute(
+            text("ALTER TABLE banks ADD COLUMN IF NOT EXISTS admin_status VARCHAR(16) NOT NULL DEFAULT 'unverified'")
+        )
+        await connection.execute(
             text(
                 """
                 INSERT INTO accounts (id, player_id, account_type, balance)

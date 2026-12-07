@@ -85,6 +85,11 @@ class BankError(ValueError):
     """An expected bank action that cannot be completed."""
 
 
+def ensure_bank_not_suspended(bank: Bank) -> None:
+    if getattr(bank, "admin_status", "unverified") == "suspended":
+        raise BankError("This bank has been suspended by an administrator. Contact the server team for help.")
+
+
 class BankInviteDetails(NamedTuple):
     bank_name: str
     inviter_discord_id: int
@@ -257,6 +262,7 @@ async def update_bank_profile(
                 )
                 if bank is None:
                     raise BankError("Only the current bank owner can edit the bank profile.")
+                ensure_bank_not_suspended(bank)
                 duplicate = await session.scalar(
                     select(Bank.id).where(
                         Bank.guild_id == guild_id,
@@ -313,6 +319,7 @@ async def invite_to_bank(
                 )
                 if bank is None:
                     raise BankError("Only a bank owner can invite members.")
+                ensure_bank_not_suspended(bank)
 
                 membership = await session.scalar(
                     select(BankMembership.id).where(
@@ -402,6 +409,7 @@ async def respond_to_bank_invite(
                     raise BankError("You do not have a pending invite from that bank.")
 
                 if accept:
+                    ensure_bank_not_suspended(bank)
                     membership = await session.scalar(
                         select(BankMembership.id).where(
                             BankMembership.guild_id == guild_id,
@@ -481,6 +489,7 @@ async def transfer_bank_ownership(
             )
             if bank is None:
                 raise BankError("Only the current bank owner can transfer ownership.")
+            ensure_bank_not_suspended(bank)
             membership = await session.scalar(
                 select(BankMembership.id).where(
                     BankMembership.guild_id == guild_id,
@@ -537,6 +546,7 @@ async def disband_bank(
             )
             if bank is None:
                 raise BankError("You do not own a bank in this server.")
+            ensure_bank_not_suspended(bank)
             if bank.normalized_name != normalized_confirmation:
                 raise BankError("The confirmation must match your bank's name.")
             if bank.balance != Decimal("0.00"):
@@ -827,6 +837,7 @@ async def initiate_bank_transfer(
             bank, membership = result.one_or_none() or (None, None)
             if bank is None or membership is None:
                 raise BankError("You must join a bank before depositing or withdrawing.")
+            ensure_bank_not_suspended(bank)
 
             if bank.owner_discord_id == member_discord_id:
                 balance_after = await _apply_bank_transfer(
@@ -937,6 +948,8 @@ async def decide_bank_request(
                     None,
                     "The bank no longer exists.",
                 )
+            if approve:
+                ensure_bank_not_suspended(bank)
             if bank.owner_discord_id != reviewer_discord_id:
                 raise BankError("Only the current bank owner can approve this request.")
 
@@ -1027,6 +1040,7 @@ async def buy_bank_upgrade(guild_id: int, owner_discord_id: int) -> tuple[str, i
             )
             if bank is None:
                 raise BankError("Only a bank owner can purchase upgrades.")
+            ensure_bank_not_suspended(bank)
             upgrade = next_bank_upgrade(bank.upgrade_level)
             if upgrade is None:
                 raise BankError(f"This bank is already at the maximum level ({BANK_MAX_LEVEL}).")
