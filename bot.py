@@ -3861,7 +3861,7 @@ async def profile(
         )
         return
 
-    badge_suffix = await _member_badge_display_suffix(target)
+    badge_suffix = await _member_badge_display_suffix(interaction.guild, target)
     account_created = (
         f"<t:{int(created_at.timestamp())}:D>"
         if created_at is not None
