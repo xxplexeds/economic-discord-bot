@@ -483,7 +483,7 @@ export default function Home() {
   async function assignBadges(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!auth || !badgeTargetId.trim() || selectedBadgeTypes.length === 0) return;
-    if (!/^\\d{5,20}$/.test(badgeTargetId.trim())) {
+    if (!/^\d{5,20}$/.test(badgeTargetId.trim())) {
       setError("Enter a valid Discord ID.");
       return;
     }
