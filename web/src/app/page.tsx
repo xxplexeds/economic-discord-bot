@@ -77,6 +77,14 @@ type BankProfile = {
   balance: string;
 };
 type BankSummary = { id: string; name: string; owner_id: string; member_count: number };
+type BankSystemControls = {
+  bank_enabled: boolean;
+  maintenance_enabled: boolean;
+  allow_creation: boolean;
+  allow_transfers: boolean;
+  allow_invitations: boolean;
+  maintenance_message: string;
+};
 type BalanceCommandRole = { id: string; name: string; position: number; assigned: boolean };
 type EconomyTestAccess = { enabled: boolean; roles: BalanceCommandRole[] };
 type EconomyLogging = {
@@ -177,6 +185,8 @@ export default function Home() {
   const [overview, setOverview] = useState<AdminOverview | null>(null);
   const [members, setMembers] = useState<AdminMember[]>([]);
   const [banks, setBanks] = useState<BankSummary[]>([]);
+  const [bankControls, setBankControls] = useState<BankSystemControls | null>(null);
+  const [bankControlsError, setBankControlsError] = useState("");
   const [commandRoles, setCommandRoles] = useState<BalanceCommandRole[]>([]);
   const [roleToAssign, setRoleToAssign] = useState("");
   const [commandRolesError, setCommandRolesError] = useState("");
@@ -251,6 +261,18 @@ export default function Home() {
     const data = await apiRequest<ShopManagementData>("/api/admin/shop");
     setShopItems(data.items);
     setShopRoles(data.roles);
+  }, []);
+
+
+  const reloadBankControls = useCallback(async () => {
+    setBankControlsError("");
+    try {
+      const settings = await apiRequest<BankSystemControls>("/api/admin/bank/settings");
+      setBankControls(settings);
+    } catch (requestError) {
+      setBankControls(null);
+      setBankControlsError(errorText(requestError));
+    }
   }, []);
 
   const reloadCommandRoles = useCallback(async () => {
@@ -366,9 +388,12 @@ export default function Home() {
         ]);
         setOverview(adminOverview);
         setBanks(bankList.items);
+        await reloadBankControls();
       } else {
         setOverview(null);
         setBanks([]);
+        setBankControls(null);
+        setBankControlsError("");
       }
     } catch (requestError) {
       const sessionExpired = requestError instanceof ApiError && requestError.status === 401;
@@ -382,7 +407,7 @@ export default function Home() {
     } finally {
       setBusy(false);
     }
-  }, [loadShopData, reloadChallengeData, reloadCommandRoles, reloadEconomyLogging, reloadEconomyTestAccess]);
+  }, [loadShopData, reloadBankControls, reloadChallengeData, reloadCommandRoles, reloadEconomyLogging, reloadEconomyTestAccess]);
 
   useEffect(() => {
     void loadPage();
@@ -565,6 +590,28 @@ export default function Home() {
         const bankList = await apiRequest<{ items: BankSummary[] }>("/api/admin/banks");
         setBanks(bankList.items);
       }
+    } catch (requestError) {
+      setError(errorText(requestError));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function saveBankControls(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!auth || !bankControls) return;
+    setSaving(true);
+    setError("");
+    setNotice("");
+    try {
+      const saved = await apiRequest<BankSystemControls>("/api/admin/bank/settings", {
+        method: "PUT",
+        headers: { "X-CSRF-Token": auth.csrf_token },
+        body: JSON.stringify(bankControls),
+      });
+      setBankControls(saved);
+      setBankControlsError("");
+      setNotice("Bank controls saved. Operational changes apply to new bank actions immediately.");
     } catch (requestError) {
       setError(errorText(requestError));
     } finally {
@@ -978,6 +1025,8 @@ export default function Home() {
       setOverview(null);
       setBankProfile(null);
       setBanks([]);
+      setBankControls(null);
+      setBankControlsError("");
       setShopItems([]);
       setShopRoles([]);
       resetShopForm();
@@ -1028,6 +1077,7 @@ export default function Home() {
         <a className="nav-item" href="#activity"><span className="nav-icon">↗</span> Transactions</a>
         {(auth.is_admin || auth.can_manage_balance_command_roles || auth.can_manage_shop) && <div className="nav-label admin-label">MANAGEMENT</div>}
         {auth.is_admin && <a className="nav-item" href="#admin"><span className="nav-icon">⌘</span> Admin console</a>}
+        {auth.is_admin && <a className="nav-item" href="#bank-admin"><span className="nav-icon">🏦</span> Bank</a>}
         {auth.can_manage_shop && <a className="nav-item" href="#shop"><span className="nav-icon">🛍</span> Shop management</a>}
         {auth.can_manage_balance_command_roles && <a className="nav-item" href="#balance-access"><span className="nav-icon">⌘</span> Access control</a>}
         <div className="sidebar-bottom">
@@ -1138,6 +1188,45 @@ export default function Home() {
             <article><span>SHARED BANK VAULTS</span><strong>{money(overview.shared_bank_total)}</strong><small>Funds held in shared banks</small></article>
             <article><span>TRANSACTIONS · 24H</span><strong>{overview.transactions_24h.toLocaleString()}</strong><small>{money(overview.volume_24h)} transaction volume</small></article>
           </div>}
+
+          <article id="bank-admin" className="panel lookup-panel">
+            <div className="panel-heading">
+              <div><p className="eyebrow">BANK OPERATIONS</p><h3>Bank controls</h3></div>
+              <span className="admin-badge">{bankControls?.bank_enabled ? "BANK ONLINE" : "BANK SHUT DOWN"}</span>
+            </div>
+            <p className="muted">Control the shared-bank system for this server. Shutting down or placing the bank in maintenance mode blocks banking commands and new changes; existing balances, memberships, and transaction history are preserved.</p>
+            {bankControlsError
+              ? <div className="alert error"><span>Could not load bank controls: {bankControlsError}</span><button className="button secondary" type="button" onClick={() => void reloadBankControls()}>Retry</button></div>
+              : bankControls && <form className="bank-form" onSubmit={(event) => void saveBankControls(event)}>
+                  <div className="form-grid">
+                    <label className="economy-test-toggle">
+                      <input type="checkbox" checked={bankControls.bank_enabled} onChange={(event) => {
+                        if (!event.target.checked && !window.confirm("Shut down the bank system? Bank commands will be blocked, but balances and records will remain untouched.")) return;
+                        setBankControls({ ...bankControls, bank_enabled: event.target.checked });
+                      }} />
+                      <span><strong>Bank system enabled</strong><small>{bankControls.bank_enabled ? "Members can use the bank system, subject to the controls below." : "Emergency shutdown is enabled. All bank commands are blocked."}</small></span>
+                    </label>
+                    <label className="economy-test-toggle">
+                      <input type="checkbox" checked={bankControls.maintenance_enabled} onChange={(event) => setBankControls({ ...bankControls, maintenance_enabled: event.target.checked })} />
+                      <span><strong>Maintenance mode</strong><small>{bankControls.maintenance_enabled ? "Bank commands are temporarily paused." : "Maintenance mode is off."}</small></span>
+                    </label>
+                    <label className="economy-test-toggle">
+                      <input type="checkbox" checked={bankControls.allow_creation} onChange={(event) => setBankControls({ ...bankControls, allow_creation: event.target.checked })} />
+                      <span><strong>Allow bank creation</strong><small>Control whether members can create new banks.</small></span>
+                    </label>
+                    <label className="economy-test-toggle">
+                      <input type="checkbox" checked={bankControls.allow_transfers} onChange={(event) => setBankControls({ ...bankControls, allow_transfers: event.target.checked })} />
+                      <span><strong>Allow deposits and withdrawals</strong><small>Pause new transfers and owner approvals without changing existing vault balances.</small></span>
+                    </label>
+                    <label className="economy-test-toggle">
+                      <input type="checkbox" checked={bankControls.allow_invitations} onChange={(event) => setBankControls({ ...bankControls, allow_invitations: event.target.checked })} />
+                      <span><strong>Allow bank invitations</strong><small>Control sending and accepting bank invitations.</small></span>
+                    </label>
+                  </div>
+                  <label>Maintenance message<textarea value={bankControls.maintenance_message} maxLength={500} onChange={(event) => setBankControls({ ...bankControls, maintenance_message: event.target.value })} placeholder="Message shown while maintenance mode is enabled" /></label>
+                  <div className="form-actions"><span>Changes are logged to the admin audit history.</span><button className="button primary" type="submit" disabled={saving}>{saving ? "Saving..." : "Save bank settings"}</button></div>
+                </form>}
+          </article>
           <article className="panel lookup-panel">
             <div className="panel-heading"><div><p className="eyebrow">MEMBER TOOLS</p><h3>Member lookup</h3></div><span className="panel-symbol">⌕</span></div>
             <p className="muted">Search current server members by name or Discord ID. You can set an exact wallet balance.</p>
