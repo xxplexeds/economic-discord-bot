@@ -101,6 +101,7 @@ type BadgeAdminData = {
   types: BadgeDefinition[];
   roles: Array<{ id: string; name: string }>;
   assignments: BadgeAssignment[];
+  assets: Record<string, { file_name: string; updated_at: string | null }>;
 };
 type MemberBadgeState = {
   assigned_badges: BadgeDefinition[];
@@ -214,6 +215,7 @@ export default function Home() {
   const [badgeTargetType, setBadgeTargetType] = useState<"user" | "role">("user");
   const [badgeTargetId, setBadgeTargetId] = useState("");
   const [selectedBadgeTypes, setSelectedBadgeTypes] = useState<string[]>(["verified"]);
+  const [badgeAssetArchive, setBadgeAssetArchive] = useState<File | null>(null);
   const [memberBadgeState, setMemberBadgeState] = useState<MemberBadgeState | null>(null);
   const [hiddenBadgeTypes, setHiddenBadgeTypes] = useState<string[]>([]);
   const [memberBadgeError, setMemberBadgeError] = useState("");
@@ -503,6 +505,44 @@ export default function Home() {
       setBadgeAdminData(data);
       setBadgeTargetId("");
       setNotice("Badge assignments saved.");
+    } catch (requestError) {
+      setError(errorText(requestError));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+
+  async function uploadBadgeAssets(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!auth || !badgeAssetArchive) return;
+    if (badgeAssetArchive.size > 2_000_000) {
+      setError("The badge ZIP must be 2 MB or smaller.");
+      return;
+    }
+    setSaving(true);
+    setError("");
+    setNotice("");
+    try {
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => {
+          if (typeof reader.result === "string") resolve(reader.result);
+          else reject(new Error("Could not read the badge ZIP."));
+        };
+        reader.onerror = () => reject(new Error("Could not read the badge ZIP."));
+        reader.readAsDataURL(badgeAssetArchive);
+      });
+      const archiveBase64 = dataUrl.split(",", 2)[1];
+      if (!archiveBase64) throw new Error("The selected file could not be encoded.");
+      const data = await apiRequest<BadgeAdminData>("/api/admin/badges/assets", {
+        method: "PUT",
+        headers: { "X-CSRF-Token": auth.csrf_token },
+        body: JSON.stringify({ archive_base64: archiveBase64 }),
+      });
+      setBadgeAdminData(data);
+      setBadgeAssetArchive(null);
+      setNotice("Badge artwork imported. The bot will register the icons as server emojis when members next use /balance or /profile.");
     } catch (requestError) {
       setError(errorText(requestError));
     } finally {
@@ -1448,7 +1488,16 @@ export default function Home() {
                   </div>
                   <div className="form-actions"><span>{selectedBadgeTypes.length} badge type(s) selected</span><button className="button primary" type="submit" disabled={saving || !badgeTargetId.trim() || selectedBadgeTypes.length === 0}>{saving ? "Saving..." : "Assign badges"}</button></div>
                 </form>
-                <div className="access-role-list shop-item-list">
+
+                <div className="access-role-list">
+                  <h4>Badge icon artwork</h4>
+                  <p className="muted">Import your Discord Badges List ZIP. Supported PNGs: administrator, moderator, tester, verified, and verifiedplus. Bank Verified uses the Verified artwork, and Bank Verified+ uses Verified Plus artwork.</p>
+                  <form className="bank-form" onSubmit={(event) => void uploadBadgeAssets(event)}>
+                    <label>Badge icon ZIP<input type="file" accept=".zip,application/zip" onChange={(event) => setBadgeAssetArchive(event.target.files?.[0] || null)} required /></label>
+                    <div className="form-actions"><span>{Object.keys(badgeAdminData.assets || {}).length} of 7 badge artworks stored</span><button className="button secondary" type="submit" disabled={saving || !badgeAssetArchive}>{saving ? "Importing..." : "Import badge ZIP"}</button></div>
+                  </form>
+                </div>
+                <div className="access-role-list shop-item-list>
                   <h4>Current assignments</h4>
                   {badgeAdminData.assignments.length === 0
                     ? <p className="muted">No badges have been assigned yet.</p>
