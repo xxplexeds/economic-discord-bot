@@ -85,6 +85,28 @@ type BankSystemControls = {
   allow_invitations: boolean;
   maintenance_message: string;
 };
+type BadgeDefinition = { type: string; label: string; emoji: string };
+type BadgeAssignment = {
+  id: string;
+  target_type: "user" | "role";
+  target_id: string;
+  target_name: string;
+  badge_type: string;
+  badge_label: string;
+  badge_emoji: string;
+  assigned_by: string;
+  created_at: string | null;
+};
+type BadgeAdminData = {
+  types: BadgeDefinition[];
+  roles: Array<{ id: string; name: string }>;
+  assignments: BadgeAssignment[];
+};
+type MemberBadgeState = {
+  assigned_badges: BadgeDefinition[];
+  visible_badges: BadgeDefinition[];
+  hidden_badge_types: string[];
+};
 type BalanceCommandRole = { id: string; name: string; position: number; assigned: boolean };
 type EconomyTestAccess = { enabled: boolean; roles: BalanceCommandRole[] };
 type EconomyLogging = {
@@ -187,6 +209,14 @@ export default function Home() {
   const [banks, setBanks] = useState<BankSummary[]>([]);
   const [bankControls, setBankControls] = useState<BankSystemControls | null>(null);
   const [bankControlsError, setBankControlsError] = useState("");
+  const [badgeAdminData, setBadgeAdminData] = useState<BadgeAdminData | null>(null);
+  const [badgeAdminError, setBadgeAdminError] = useState("");
+  const [badgeTargetType, setBadgeTargetType] = useState<"user" | "role">("user");
+  const [badgeTargetId, setBadgeTargetId] = useState("");
+  const [selectedBadgeTypes, setSelectedBadgeTypes] = useState<string[]>(["verified"]);
+  const [memberBadgeState, setMemberBadgeState] = useState<MemberBadgeState | null>(null);
+  const [hiddenBadgeTypes, setHiddenBadgeTypes] = useState<string[]>([]);
+  const [memberBadgeError, setMemberBadgeError] = useState("");
   const [commandRoles, setCommandRoles] = useState<BalanceCommandRole[]>([]);
   const [roleToAssign, setRoleToAssign] = useState("");
   const [commandRolesError, setCommandRolesError] = useState("");
@@ -275,6 +305,34 @@ export default function Home() {
     }
   }, []);
 
+
+  const reloadAdminBadges = useCallback(async () => {
+    setBadgeAdminError("");
+    try {
+      const data = await apiRequest<BadgeAdminData>("/api/admin/badges");
+      setBadgeAdminData(data);
+      setSelectedBadgeTypes((current) => current.filter((badgeType) =>
+        data.types.some((badge) => badge.type === badgeType)
+      ));
+    } catch (requestError) {
+      setBadgeAdminData(null);
+      setBadgeAdminError(errorText(requestError));
+    }
+  }, []);
+
+  const reloadMemberBadges = useCallback(async () => {
+    setMemberBadgeError("");
+    try {
+      const state = await apiRequest<MemberBadgeState>("/api/me/badges");
+      setMemberBadgeState(state);
+      setHiddenBadgeTypes(state.hidden_badge_types);
+    } catch (requestError) {
+      setMemberBadgeState(null);
+      setHiddenBadgeTypes([]);
+      setMemberBadgeError(errorText(requestError));
+    }
+  }, []);
+
   const reloadCommandRoles = useCallback(async () => {
     setCommandRolesError("");
     try {
@@ -355,6 +413,7 @@ export default function Home() {
       setBankProfile(memberBank.bank);
       setBankName(memberBank.bank?.name || "");
       setBankDescription(memberBank.bank?.description || "");
+      await reloadMemberBadges();
       if (signedIn.can_manage_balance_command_roles) {
         await Promise.all([
           reloadCommandRoles(),
@@ -388,12 +447,14 @@ export default function Home() {
         ]);
         setOverview(adminOverview);
         setBanks(bankList.items);
-        await reloadBankControls();
+        await Promise.all([reloadBankControls(), reloadAdminBadges()]);
       } else {
         setOverview(null);
         setBanks([]);
         setBankControls(null);
         setBankControlsError("");
+        setBadgeAdminData(null);
+        setBadgeAdminError("");
       }
     } catch (requestError) {
       const sessionExpired = requestError instanceof ApiError && requestError.status === 401;
@@ -407,7 +468,7 @@ export default function Home() {
     } finally {
       setBusy(false);
     }
-  }, [loadShopData, reloadBankControls, reloadChallengeData, reloadCommandRoles, reloadEconomyLogging, reloadEconomyTestAccess]);
+  }, [loadShopData, reloadAdminBadges, reloadBankControls, reloadChallengeData, reloadCommandRoles, reloadEconomyLogging, reloadEconomyTestAccess, reloadMemberBadges]);
 
   useEffect(() => {
     void loadPage();
