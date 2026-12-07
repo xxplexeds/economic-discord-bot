@@ -1,6 +1,6 @@
 # Fihcoin Economic Bot — Update Log
 
-## 2026-12-07 — Add Admin Console bank controls
+## 2026-12-07 — Add Admin Console bank and badge management
 
 ### Added
 - Added persistent per-server bank controls for global availability, maintenance mode, bank creation, transfers, and invitations.
@@ -9,11 +9,19 @@
 - Enforced shutdown, maintenance, and feature switches in the Discord bank command group, banking service operations, and admin membership reassignment endpoint.
 - Kept invitation review and declines available when new invitations are disabled.
 - Preserved bank balances, memberships, and transaction history when banking is disabled or placed into maintenance.
+- Added seven badge types: Administrator, Moderator, Tester, Verified, Verified Plus, Bank Verified, and Bank Verified+.
+- Added manually managed individual-user and Discord-role badge assignments, with admin audit records for assignment and revocation.
+- Added self-service badge visibility preferences that allow members to hide assigned badges without granting or removing them.
+- Added badge ZIP import with PNG validation and PostgreSQL storage for the supplied artwork.
+- Added Bank Verified and Bank Verified+ controls inside the Bank section; verification is manual and independent of bank membership.
+- Added badge rendering beside names in `/balance` and `/profile`, using server emojis when the bot can create them and a Unicode fallback otherwise.
 
 ### Notes
 - The new settings table is created by the existing PostgreSQL schema initialization.
 - Bank controls default to enabled, so existing servers retain their current behavior until an administrator changes a setting.
-- Badge verification and individual badge management are planned as a separate implementation step.
+- Members need only dashboard access to change their own badge visibility; only configured Admin Console users can assign and revoke badges.
+- The supplied ZIP has five image files. Bank Verified reuses the Verified artwork, and Bank Verified+ reuses the Verified Plus artwork.
+- Discord custom badge emojis require the bot to have permission to manage expressions; the bot falls back to the built-in badge symbols if it cannot create them.
 
 ---
 
