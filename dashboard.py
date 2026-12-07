@@ -36,6 +36,7 @@ from banks import (
     create_bank,
     disband_bank,
     get_bank_system_controls,
+    ensure_bank_action_enabled,
     update_bank_profile,
 )
 from challenges import (
@@ -2505,6 +2506,11 @@ async def set_member_balance(
         raise HTTPException(status_code=422, detail="Invalid Discord user ID.")
 
     guild_id = context.session.guild_id
+    try:
+        await ensure_bank_action_enabled(db, guild_id, "management")
+    except BankError as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
+
     target_member = await _current_member(request, guild_id, discord_user_id)
     if target_member is None:
         raise HTTPException(status_code=404, detail="The selected user is not a member of this Discord server.")
