@@ -1249,7 +1249,7 @@ async def upload_admin_badge_assets(
                 if info.file_size > 512_000:
                     raise HTTPException(status_code=413, detail=f"{file_name} is too large.")
                 image_data = archive.read(info)
-                if not image_data.startswith(b"\\x89PNG\\r\\n\\x1a\\n"):
+                if not image_data.startswith(b"\x89PNG\r\n\x1a\n"):
                     raise HTTPException(status_code=400, detail=f"{file_name} must be a PNG image.")
                 supported_files[file_name] = image_data
     except zipfile.BadZipFile as error:
