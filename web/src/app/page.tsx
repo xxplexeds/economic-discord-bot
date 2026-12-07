@@ -307,9 +307,9 @@ export default function Home() {
     try {
       const data = await apiRequest<BadgeAdminData>("/api/admin/badges");
       setBadgeAdminData(data);
-      setSelectedBadgeTypes((current) => current.filter((badgeType) =>
-        data.types.some((badge) => badge.type === badgeType)
-      ));
+      setSelectedBadgeType((current) =>
+        data.types.some((badge) => badge.type === current) ? current : ""
+      );
     } catch (requestError) {
       setBadgeAdminData(null);
       setBadgeAdminError(errorText(requestError));
