@@ -461,7 +461,6 @@ async def leave_bank(guild_id: int, discord_user_id: int) -> str:
             membership, bank = result.one_or_none() or (None, None)
             if membership is None or bank is None:
                 raise BankError("You are not in a bank in this server.")
-            ensure_bank_not_suspended(bank)
             if bank.owner_discord_id == discord_user_id:
                 raise BankError(
                     "Transfer bank ownership to another member before leaving."
