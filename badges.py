@@ -3,7 +3,7 @@ from __future__ import annotations
 from typing import Any
 import logging
 
-from sqlalchemy import and_, or_, select
+from sqlalchemy import select
 
 from database import session_scope
 from models import BadgeAsset, BadgeAssignment, MemberBadgePreference
@@ -122,20 +122,6 @@ async def get_member_badge_state(
     role_ids: list[int] | set[int] | None = None,
 ) -> dict[str, Any]:
     safe_roles = sorted({int(role_id) for role_id in (role_ids or []) if int(role_id) > 0})
-    target_conditions = [
-        and_(
-            BadgeAssignment.target_type == "user",
-            BadgeAssignment.target_id == discord_user_id,
-        )
-    ]
-    if safe_roles:
-        target_conditions.append(
-            and_(
-                BadgeAssignment.target_type == "role",
-                BadgeAssignment.target_id.in_(safe_roles),
-            )
-        )
-
     async with session_scope() as session:
         user_result = await session.scalars(
             select(BadgeAssignment.badge_type).where(
