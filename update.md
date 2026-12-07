@@ -1,3 +1,17 @@
+## 2026-12-07 — Prevent dashboard crash when bank status is missing
+
+### Fixed
+- Make the bank summary API type tolerate a missing or null administrative status during staggered frontend/backend deployments.
+- Default missing bank status to `unverified` when rendering bank dropdown options and selected-bank details, preventing an undefined `.replace()` runtime crash.
+- Preserve the existing Verify, Verify+, and Suspend controls.
+
+### Notes
+- Browser console identified the crash in the bank list render path.
+- The reported 404 and 503 API responses are separate backend/deployment issues and are not fixed by this frontend guard.
+- A fresh Next.js production build and live API verification are still required.
+
+---
+
 # Fihcoin Economic Bot — Update Log
 
 ## 2026-12-07 — Add individual bank administration

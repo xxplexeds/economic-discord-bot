@@ -76,7 +76,7 @@ type BankProfile = {
   owner_id: string;
   balance: string;
 };
-type BankSummary = { id: string; name: string; owner_id: string; member_count: number; admin_status: "unverified" | "verified" | "verified_plus" | "suspended" };
+type BankSummary = { id: string; name: string; owner_id: string; member_count: number; admin_status?: "unverified" | "verified" | "verified_plus" | "suspended" | null };
 type BadgeDefinition = { type: string; label: string; emoji: string };
 type BadgeAssignment = {
   id: string;
@@ -1402,7 +1402,7 @@ export default function Home() {
                   <label>Bank
                     <select value={selectedAdminBankId} onChange={(event) => setSelectedAdminBankId(event.target.value)} required>
                       <option value="">Choose a bank</option>
-                      {banks.map((bank) => <option key={bank.id} value={bank.id}>{bank.name} · {bank.admin_status.replace("_", " ")}</option>)}
+                      {banks.map((bank) => <option key={bank.id} value={bank.id}>{bank.name} · {(bank.admin_status ?? "unverified").replace("_", " ")}</option>)}
                     </select>
                   </label>
                   <label>Action
@@ -1416,7 +1416,7 @@ export default function Home() {
                     const bank = banks.find((item) => item.id === selectedAdminBankId);
                     return bank ? <div className="access-role-list">
                       <strong>{bank.name}</strong>
-                      <small>Owner ID: {bank.owner_id} · {bank.member_count} member(s) · Current status: {bank.admin_status.replace("_", " ")}</small>
+                      <small>Owner ID: {bank.owner_id} · {bank.member_count} member(s) · Current status: {(bank.admin_status ?? "unverified").replace("_", " ")}</small>
                     </div> : null;
                   })()}
                   <div className="form-actions">
