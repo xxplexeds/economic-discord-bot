@@ -60,6 +60,31 @@ class Bank(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 
 
+class BankSystemSettings(Base):
+    """Per-guild bank availability and operational controls."""
+    __tablename__ = "bank_system_settings"
+
+    guild_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    bank_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default="true")
+    maintenance_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
+    allow_creation: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default="true")
+    allow_transfers: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default="true")
+    allow_invitations: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default="true")
+    maintenance_message: Mapped[str] = mapped_column(
+        String(500),
+        nullable=False,
+        default="The bank is temporarily unavailable. Please try again later.",
+        server_default="The bank is temporarily unavailable. Please try again later.",
+    )
+    updated_by: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        onupdate=func.now(),
+        nullable=False,
+    )
+
+
 class BankMembership(Base):
     __tablename__ = "bank_memberships"
     __table_args__ = (
