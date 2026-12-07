@@ -30,6 +30,7 @@ from challenges import (
 )
 from banks import (
     get_bank_directory_page,
+    get_bank_system_controls,
     BankLeaderboardEntry,
     BankMemberLeaderboardEntry,
     BankDetails,
@@ -1519,7 +1520,43 @@ async def before_dispatch_challenges() -> None:
     await bot.wait_until_ready()
 
 
-bank_group = app_commands.Group(
+class BankCommandGroup(app_commands.Group):
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        async def deny(message: str) -> bool:
+            if interaction.response.is_done():
+                await interaction.followup.send(message, ephemeral=True)
+            else:
+                await interaction.response.send_message(message, ephemeral=True)
+            return False
+
+        if interaction.guild is None:
+            return await deny("Banks are only available in a server.")
+
+        try:
+            controls = await get_bank_system_controls(interaction.guild.id)
+        except Exception:
+            logger.exception("Could not load bank controls for guild %s", interaction.guild.id)
+            return await deny("I couldn't verify the bank's current status. Please try again shortly.")
+
+        if not controls["bank_enabled"]:
+            return await deny("The bank has been shut down by an administrator.")
+        if controls["maintenance_enabled"]:
+            return await deny(
+                controls["maintenance_message"]
+                or "The bank is temporarily unavailable. Please try again later."
+            )
+
+        command_name = interaction.command.name if interaction.command else ""
+        if command_name == "create" and not controls["allow_creation"]:
+            return await deny("Creating new banks is currently disabled by administrators.")
+        if command_name in {"invite", "invites", "accept", "decline"} and not controls["allow_invitations"]:
+            return await deny("Bank invitations are currently disabled by administrators.")
+        if command_name in {"deposit", "withdraw"} and not controls["allow_transfers"]:
+            return await deny("Bank deposits and withdrawals are currently disabled by administrators.")
+        return True
+
+
+bank_group = BankCommandGroup(
     name="bank",
     description="Create and manage server banks.",
 )
