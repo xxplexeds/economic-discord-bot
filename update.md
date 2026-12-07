@@ -1,5 +1,17 @@
 # Fihcoin Economic Bot — Update Log
 
+## 2026-12-07 — Add individual bank administration
+
+### Added
+- Replace the global bank settings panel with per-bank administration: select a bank and mark it Verified, Verified+, or Suspended.
+- Persist each bank's administrative status in PostgreSQL and add a safe schema migration for existing deployments.
+- Audit each per-bank status change with the administrator, bank, previous status, and new status.
+- Block suspended banks from profile edits, invitations, joining, leaving, ownership transfers, disbanding, deposits, withdrawals, approvals, and upgrades while preserving balances and history.
+- Simplify Manage Member Badges to a Discord User ID text box with badge checkboxes; the assignment form no longer asks for a user/role target type.
+- Show the bank owner, member count, and current status beside the bank selector.
+
+---
+
 ## 2026-12-07 — Fix dashboard production build
 
 ### Fixed
