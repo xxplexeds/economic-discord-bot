@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import time
 from decimal import Decimal, InvalidOperation
 from io import BytesIO
 from typing import Literal, Optional
@@ -991,6 +992,7 @@ class FihcoinBot(commands.Bot):
             intents=intents,
         )
         self.badge_emoji_cache: dict[int, dict[str, discord.Emoji]] = {}
+        self.badge_emoji_sync_at: dict[int, float] = {}
 
     async def setup_hook(self) -> None:
         await initialize_database()
@@ -3055,6 +3057,7 @@ async def on_ready() -> None:
             emoji_map = await sync_badge_emojis(guild)
             if isinstance(bot, FihcoinBot):
                 bot.badge_emoji_cache[guild.id] = emoji_map
+                bot.badge_emoji_sync_at[guild.id] = time.monotonic()
         except Exception:
             logger.exception("Could not synchronize badge emojis for guild %s", guild.id)
 
@@ -3771,14 +3774,15 @@ async def _member_badge_display_suffix(
         return ""
 
     emoji_map = bot.badge_emoji_cache.get(guild.id, {})
-    # Only synchronize on a cache miss. Failed emoji creation still gets a
-    # visible Unicode + label fallback from build_badge_display_suffix().
-    if not emoji_map:
+    last_sync = bot.badge_emoji_sync_at.get(guild.id, 0.0)
+    if guild.id not in bot.badge_emoji_cache or time.monotonic() - last_sync >= 300:
         try:
             emoji_map = await sync_badge_emojis(guild)
             bot.badge_emoji_cache[guild.id] = emoji_map
         except Exception:
             logger.exception("Could not synchronize badge emojis for guild %s", guild.id)
+        finally:
+            bot.badge_emoji_sync_at[guild.id] = time.monotonic()
 
     return build_badge_display_suffix(badges, emoji_map)
 
