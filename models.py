@@ -120,6 +120,23 @@ class MemberBadgePreference(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
 
 
+class BadgeAsset(Base):
+    """Uploaded badge artwork used by the dashboard and Discord emoji sync."""
+    __tablename__ = "badge_assets"
+    __table_args__ = (
+        UniqueConstraint("guild_id", "badge_type", name="uq_badge_asset_guild_type"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    guild_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    badge_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    file_name: Mapped[str] = mapped_column(String(128), nullable=False)
+    content_type: Mapped[str] = mapped_column(String(64), nullable=False, default="image/png")
+    image_data: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    updated_by: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
+
+
 class BankMembership(Base):
     __tablename__ = "bank_memberships"
     __table_args__ = (
