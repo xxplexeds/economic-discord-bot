@@ -45,6 +45,7 @@ class BankLeaderboardTests(unittest.TestCase):
             BankDetails(self.bank, [100, 200], 2),
             requester_id=123,
             owner_badge_suffix=" <:administrator:123>",
+            member_badge_suffixes={100: " <:administrator:123>", 200: " <:verified:456>"},
         )
         rendered = "\n".join(
             child.content
@@ -52,6 +53,7 @@ class BankLeaderboardTests(unittest.TestCase):
             if hasattr(child, "content")
         )
         self.assertIn("<@100> <:administrator:123>", rendered)
+        self.assertIn("<@200> <:verified:456>", rendered)
         action_row = next(
             child for child in view.children if isinstance(child, discord.ui.ActionRow)
         )
