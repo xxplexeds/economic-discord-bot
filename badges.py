@@ -49,7 +49,11 @@ async def sync_badge_emojis(guild: Any) -> dict[str, Any]:
     for badge_type, image_data in assets.items():
         if badge_type not in BADGE_TYPES or not image_data:
             continue
-        emoji_name = f"fih_badge_{badge_type.replace('-', '_')}"
+        emoji_source = {
+            "bank-verified": "verified",
+            "bank-verified-plus": "verified-plus",
+        }.get(badge_type, badge_type)
+        emoji_name = f"fih_badge_{emoji_source.replace('-', '_')}"
         emoji = next((item for item in guild.emojis if item.name == emoji_name), None)
         if emoji is None:
             try:
