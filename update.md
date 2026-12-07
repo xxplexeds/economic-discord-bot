@@ -9,7 +9,7 @@
 - Normalize an optional `Bot ` prefix from the API service's Discord token before sending the authorization header.
 - Make badge rendering tolerate a member object without a cached roles list, so individual-user badges can still be resolved.
 - Show each visible badge's label beside its custom emoji or Unicode fallback, so badges remain identifiable when the bot cannot register custom server emojis.
-- Avoid reattempting badge emoji registration on every command once a guild emoji cache has been populated.
+- Refresh the custom badge emoji cache at most once every five minutes per guild, allowing newly uploaded artwork to be registered without retrying on every command.
 
 ### Notes
 - The bot service must be redeployed as well as the API service for the updated `/balance` and `/profile` badge renderer to take effect.
