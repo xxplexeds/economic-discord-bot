@@ -1,11 +1,15 @@
 from __future__ import annotations
 
 from typing import Any
+import logging
 
 from sqlalchemy import and_, or_, select
 
 from database import session_scope
 from models import BadgeAsset, BadgeAssignment, MemberBadgePreference
+
+
+logger = logging.getLogger(__name__)
 
 
 BADGE_TYPES: dict[str, dict[str, str]] = {
@@ -48,11 +52,15 @@ async def sync_badge_emojis(guild: Any) -> dict[str, Any]:
         emoji_name = f"fih_badge_{badge_type.replace('-', '_')}"
         emoji = next((item for item in guild.emojis if item.name == emoji_name), None)
         if emoji is None:
-            emoji = await guild.create_custom_emoji(
-                name=emoji_name,
-                image=image_data,
-                reason="Register Fihcoin profile badge artwork",
-            )
+            try:
+                emoji = await guild.create_custom_emoji(
+                    name=emoji_name,
+                    image=image_data,
+                    reason="Register Fihcoin profile badge artwork",
+                )
+            except Exception:
+                logger.exception("Could not register badge emoji %s in guild %s", badge_type, guild.id)
+                continue
         available[badge_type] = emoji
     return available
 
