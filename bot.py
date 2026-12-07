@@ -13,7 +13,7 @@ from discord import app_commands
 from discord.ext import commands, tasks
 from sqlalchemy import func, select, update
 
-from badges import get_visible_badges_for_member
+from badges import get_visible_badges_for_member, sync_badge_emojis
 from bank_images import center_crop_bank_banner
 from balance_access import (
     can_manage_balance_command_roles,
@@ -990,6 +990,7 @@ class FihcoinBot(commands.Bot):
             command_prefix=commands.when_mentioned,
             intents=intents,
         )
+        self.badge_emoji_cache: dict[int, dict[str, discord.Emoji]] = {}
 
     async def setup_hook(self) -> None:
         await initialize_database()
@@ -3049,6 +3050,13 @@ bot.tree.add_command(bank_group)
 async def on_ready() -> None:
     if bot.user:
         logger.info("Logged in as %s (ID: %s)", bot.user, bot.user.id)
+    for guild in bot.guilds:
+        try:
+            emoji_map = await sync_badge_emojis(guild)
+            if isinstance(bot, FihcoinBot):
+                bot.badge_emoji_cache[guild.id] = emoji_map
+        except Exception:
+            logger.exception("Could not synchronize badge emojis for guild %s", guild.id)
 
 
 @bot.tree.command(name="ping", description="Check whether Fihcoin Bot is online.")
@@ -3753,7 +3761,16 @@ async def _member_badge_display_suffix(member: discord.Member) -> str:
     except Exception:
         logger.exception("Could not load badges for Discord member %s", member.id)
         return ""
-    return "".join(f" {badge['emoji']}" for badge in badges)
+    emoji_map = bot.badge_emoji_cache.get(member.guild.id, {})
+    try:
+        emoji_map = await sync_badge_emojis(member.guild)
+        bot.badge_emoji_cache[member.guild.id] = emoji_map
+    except Exception:
+        logger.exception("Could not synchronize badge emojis for guild %s", member.guild.id)
+    return "".join(
+        f" {emoji_map[badge['type']] if badge['type'] in emoji_map else badge['emoji']}"
+        for badge in badges
+    )
 
 
 @bot.tree.command(
