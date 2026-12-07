@@ -3097,6 +3097,8 @@ async def reassign_member_bank(
     )
     if target_bank is None:
         raise HTTPException(status_code=404, detail="The selected bank does not exist in this server.")
+    if target_bank.admin_status == "suspended":
+        raise HTTPException(status_code=409, detail="Members cannot be assigned to a suspended bank.")
     owned_bank = await db.scalar(
         select(Bank.id).where(
             Bank.guild_id == guild_id,
