@@ -314,6 +314,11 @@ def _discord_cache_ttl(path: str) -> int:
     return 0
 
 
+def _can_use_stale_discord_cache(path: str, payload: Any) -> bool:
+    """Only channel lists may fall back to stale data; they do not grant access."""
+    return path.endswith("/channels") and payload is not None
+
+
 def _discord_error_detail(
     path: str,
     status_code: int,
@@ -435,14 +440,22 @@ async def _discord_request(
 
     lock = locks.setdefault(cache_key, asyncio.Lock())
     async with lock:
+        stale_payload = None
         cached = cache.get(cache_key)
         if cached is not None:
-            expires_at, payload = cached
+            expires_at, cached_payload = cached
             if expires_at > monotonic():
-                return payload
+                return cached_payload
+            stale_payload = cached_payload
             cache.pop(cache_key, None)
 
-        payload = await fetch_from_discord()
+        try:
+            payload = await fetch_from_discord()
+        except HTTPException:
+            if _can_use_stale_discord_cache(path, stale_payload):
+                logger.warning("Serving the last successful channel list after a Discord API failure.")
+                return stale_payload
+            raise
         cache[cache_key] = (monotonic() + ttl, payload)
         if len(cache) > 512:
             now = monotonic()
