@@ -22,7 +22,7 @@ import aiohttp
 from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query, Request, Response, UploadFile, status
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, Field, field_validator
-from sqlalchemy import func, select, update
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import load_only
@@ -1498,6 +1498,24 @@ async def create_admin_badge_assignments(
             )
 
     created_badges: list[str] = []
+    replaced_badges: list[str] = []
+    if payload.target_type == "user":
+        existing_badges = await db.scalars(
+            select(BadgeAssignment.badge_type).where(
+                BadgeAssignment.guild_id == guild_id,
+                BadgeAssignment.target_type == "user",
+                BadgeAssignment.target_id == payload.target_id,
+            )
+        )
+        replaced_badges = list(existing_badges.all())
+        await db.execute(
+            delete(BadgeAssignment).where(
+                BadgeAssignment.guild_id == guild_id,
+                BadgeAssignment.target_type == "user",
+                BadgeAssignment.target_id == payload.target_id,
+            )
+        )
+
     for badge_type in payload.badge_types:
         existing = await db.scalar(
             select(BadgeAssignment.id).where(
@@ -1520,15 +1538,18 @@ async def create_admin_badge_assignments(
         )
         created_badges.append(badge_type)
 
-    if created_badges:
+    if created_badges or replaced_badges:
         db.add(
             AdminAuditLog(
                 guild_id=guild_id,
                 actor_discord_id=context.session.discord_user_id,
-                action="badges_assigned",
+                action="badge_set" if payload.target_type == "user" else "badges_assigned",
                 target_type=payload.target_type,
                 target_id=str(payload.target_id),
-                details={"badge_types": created_badges},
+                details={
+                    "badge_types": created_badges,
+                    "replaced_badge_types": replaced_badges,
+                },
             )
         )
     await db.commit()
