@@ -2,12 +2,14 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import io
 import hashlib
 import hmac
 import json
 import logging
 import os
 import secrets
+import zipfile
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
@@ -30,7 +32,7 @@ from balance_access import (
     has_balance_command_access,
 )
 from bank_images import center_crop_bank_banner
-from badges import BADGE_TYPES, badge_definitions, get_member_badge_state, set_member_hidden_badges
+from badges import BADGE_ASSET_FILES, BADGE_TYPES, badge_definitions, get_member_badge_state, set_member_hidden_badges
 from banks import (
     DEFAULT_BANK_MAINTENANCE_MESSAGE,
     BankError,
@@ -66,6 +68,7 @@ from models import (
     BankSystemSettings,
     BankMembership,
     BankTransaction,
+    BadgeAsset,
     BadgeAssignment,
     ChallengeChannelConfig,
     DashboardSession,
@@ -1096,6 +1099,10 @@ async def list_guild_banks(
 
 
 
+class BadgeAssetsArchiveRequest(BaseModel):
+    archive_base64: str = Field(min_length=16, max_length=3_000_000)
+
+
 class BadgeAssignmentRequest(BaseModel):
     target_type: Literal["user", "role"]
     target_id: int = Field(gt=0)
@@ -1129,8 +1136,19 @@ async def _admin_badge_payload(
         .where(BadgeAssignment.guild_id == guild_id)
         .order_by(BadgeAssignment.created_at.desc(), BadgeAssignment.id.desc())
     )
+    assets = await db.scalars(
+        select(BadgeAsset).where(BadgeAsset.guild_id == guild_id)
+    )
+    asset_status = {
+        item.badge_type: {
+            "file_name": item.file_name,
+            "updated_at": item.updated_at.isoformat() if item.updated_at else None,
+        }
+        for item in assets
+    }
     return {
         "types": badge_definitions(),
+        "assets": asset_status,
         "roles": [
             {"id": str(role["id"]), "name": str(role.get("name", "Unknown role"))}
             for role in roles
@@ -1196,6 +1214,95 @@ async def list_admin_badges(
     context: MemberContext = Depends(require_admin),
     db: AsyncSession = Depends(get_session),
 ) -> dict[str, Any]:
+    return await _admin_badge_payload(request, context, db)
+
+
+
+@router.put("/api/admin/badges/assets")
+async def upload_admin_badge_assets(
+    payload: BadgeAssetsArchiveRequest,
+    request: Request,
+    context: MemberContext = Depends(require_admin),
+    db: AsyncSession = Depends(get_session),
+    csrf_token: Optional[str] = Header(default=None, alias="X-CSRF-Token"),
+) -> dict[str, Any]:
+    _require_csrf(request, csrf_token)
+    try:
+        archive_bytes = base64.b64decode(payload.archive_base64, validate=True)
+    except (ValueError, base64.binascii.Error) as error:
+        raise HTTPException(status_code=400, detail="The badge archive is not valid base64.") from error
+    if len(archive_bytes) > 2_000_000:
+        raise HTTPException(status_code=413, detail="The badge archive must be 2 MB or smaller.")
+
+    supported_files: dict[str, bytes] = {}
+    try:
+        with zipfile.ZipFile(io.BytesIO(archive_bytes)) as archive:
+            entries = archive.infolist()
+            if len(entries) > 100:
+                raise HTTPException(status_code=400, detail="The badge archive contains too many files.")
+            for info in entries:
+                if info.is_dir():
+                    continue
+                file_name = info.filename.replace("\\", "/").rsplit("/", 1)[-1].lower()
+                if file_name not in set(BADGE_ASSET_FILES.values()):
+                    continue
+                if info.file_size > 512_000:
+                    raise HTTPException(status_code=413, detail=f"{file_name} is too large.")
+                image_data = archive.read(info)
+                if not image_data.startswith(b"\\x89PNG\\r\\n\\x1a\\n"):
+                    raise HTTPException(status_code=400, detail=f"{file_name} must be a PNG image.")
+                supported_files[file_name] = image_data
+    except zipfile.BadZipFile as error:
+        raise HTTPException(status_code=400, detail="Upload a valid ZIP file containing the badge PNGs.") from error
+
+    if not supported_files:
+        raise HTTPException(
+            status_code=400,
+            detail="No supported badge PNGs were found. Expected administrator.png, moderator.png, tester.png, verified.png, and verifiedplus.png.",
+        )
+
+    guild_id = context.session.guild_id
+    saved_types: list[str] = []
+    for badge_type, file_name in BADGE_ASSET_FILES.items():
+        image_data = supported_files.get(file_name)
+        if image_data is None:
+            continue
+        asset = await db.scalar(
+            select(BadgeAsset)
+            .where(
+                BadgeAsset.guild_id == guild_id,
+                BadgeAsset.badge_type == badge_type,
+            )
+            .with_for_update()
+        )
+        if asset is None:
+            asset = BadgeAsset(
+                guild_id=guild_id,
+                badge_type=badge_type,
+                file_name=file_name,
+                content_type="image/png",
+                image_data=image_data,
+                updated_by=context.session.discord_user_id,
+            )
+            db.add(asset)
+        else:
+            asset.file_name = file_name
+            asset.content_type = "image/png"
+            asset.image_data = image_data
+            asset.updated_by = context.session.discord_user_id
+        saved_types.append(badge_type)
+
+    db.add(
+        AdminAuditLog(
+            guild_id=guild_id,
+            actor_discord_id=context.session.discord_user_id,
+            action="badge_assets_uploaded",
+            target_type="badge_assets",
+            target_id=str(guild_id),
+            details={"badge_types": saved_types},
+        )
+    )
+    await db.commit()
     return await _admin_badge_payload(request, context, db)
 
 
