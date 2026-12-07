@@ -30,7 +30,14 @@ from balance_access import (
     has_balance_command_access,
 )
 from bank_images import center_crop_bank_banner
-from banks import BankError, create_bank, disband_bank, update_bank_profile
+from banks import (
+    DEFAULT_BANK_MAINTENANCE_MESSAGE,
+    BankError,
+    create_bank,
+    disband_bank,
+    get_bank_system_controls,
+    update_bank_profile,
+)
 from challenges import (
     get_challenge_banner,
     get_challenge_channel_id,
@@ -54,6 +61,7 @@ from models import (
     BalanceCommandRoleGrant,
     Bank,
     BankInvite,
+    BankSystemSettings,
     BankMembership,
     BankTransaction,
     ChallengeChannelConfig,
@@ -1081,6 +1089,71 @@ async def list_guild_banks(
             for bank, member_count in rows.all()
         ]
     return {"items": items}
+
+
+
+class BankSystemSettingsRequest(BaseModel):
+    bank_enabled: bool
+    maintenance_enabled: bool
+    allow_creation: bool
+    allow_transfers: bool
+    allow_invitations: bool
+    maintenance_message: str = Field(default=DEFAULT_BANK_MAINTENANCE_MESSAGE, max_length=500)
+
+
+@router.get("/api/admin/bank/settings")
+async def get_admin_bank_settings(
+    context: MemberContext = Depends(require_admin),
+) -> dict[str, Any]:
+    return await get_bank_system_controls(context.session.guild_id)
+
+
+@router.put("/api/admin/bank/settings")
+async def update_admin_bank_settings(
+    payload: BankSystemSettingsRequest,
+    request: Request,
+    context: MemberContext = Depends(require_admin),
+    db: AsyncSession = Depends(get_session),
+    csrf_token: Optional[str] = Header(default=None, alias="X-CSRF-Token"),
+) -> dict[str, Any]:
+    _require_csrf(request, csrf_token)
+    guild_id = context.session.guild_id
+    settings = await db.scalar(
+        select(BankSystemSettings)
+        .where(BankSystemSettings.guild_id == guild_id)
+        .with_for_update()
+    )
+    if settings is None:
+        settings = BankSystemSettings(guild_id=guild_id)
+        db.add(settings)
+
+    settings.bank_enabled = payload.bank_enabled
+    settings.maintenance_enabled = payload.maintenance_enabled
+    settings.allow_creation = payload.allow_creation
+    settings.allow_transfers = payload.allow_transfers
+    settings.allow_invitations = payload.allow_invitations
+    settings.maintenance_message = (
+        payload.maintenance_message.strip() or DEFAULT_BANK_MAINTENANCE_MESSAGE
+    )
+    settings.updated_by = context.session.discord_user_id
+    db.add(
+        AdminAuditLog(
+            guild_id=guild_id,
+            actor_discord_id=context.session.discord_user_id,
+            action="bank_settings_updated",
+            target_type="bank_system",
+            target_id=str(guild_id),
+            details={
+                "bank_enabled": settings.bank_enabled,
+                "maintenance_enabled": settings.maintenance_enabled,
+                "allow_creation": settings.allow_creation,
+                "allow_transfers": settings.allow_transfers,
+                "allow_invitations": settings.allow_invitations,
+            },
+        )
+    )
+    await db.commit()
+    return await get_bank_system_controls(guild_id)
 
 
 def _command_access_role_options(
