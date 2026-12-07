@@ -27,6 +27,16 @@ class BadgeDisplayTests(unittest.TestCase):
             ["verified", "bank-verified"],
         )
 
+    def test_badge_definitions_use_supplied_server_emojis(self):
+        definitions = {item["type"]: item for item in badge_definitions()}
+        self.assertEqual(definitions["administrator"]["emoji"], "<:administrator:1579321613323862036>")
+        self.assertEqual(definitions["moderator"]["emoji"], "<:moderator:1579321614871306390>")
+        self.assertEqual(definitions["tester"]["emoji"], "<:tester:1579321616003764274>")
+        self.assertEqual(definitions["verified"]["emoji"], "<:verified:1579321617274900640>")
+        self.assertEqual(definitions["verified-plus"]["emoji"], "<:verifiedplus:1579321618457567344>")
+        self.assertEqual(definitions["bank-verified"]["emoji"], "<:verified:1579321617274900640>")
+        self.assertEqual(definitions["bank-verified-plus"]["emoji"], "<:verifiedplus:1579321618457567344>")
+
     def test_badge_display_includes_readable_fallback_labels(self):
         suffix = build_badge_display_suffix(
             [{"type": "verified", "label": "Verified", "emoji": "✅"}]
