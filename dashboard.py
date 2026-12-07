@@ -454,6 +454,7 @@ async def _discord_request(
         except HTTPException:
             if request.method == "GET" and _can_use_stale_discord_cache(path, stale_payload):
                 logger.warning("Serving the last successful channel list after a Discord API failure.")
+                cache[cache_key] = (monotonic() + 15, stale_payload)
                 return stale_payload
             raise
         cache[cache_key] = (monotonic() + ttl, payload)
@@ -466,6 +467,7 @@ async def _discord_request(
             for key in expired_keys:
                 cache.pop(key, None)
         return payload
+
 
 async def _current_member(request: Request, guild_id: int, discord_user_id: int) -> Optional[dict[str, Any]]:
     return await _discord_request(
