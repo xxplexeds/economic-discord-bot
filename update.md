@@ -1,5 +1,13 @@
 # Fihcoin Economic Bot — Update Log
 
+## 2026-12-07 — Fix dashboard production build
+
+### Fixed
+- Wrap the Bank controls form and Bank verification panel in a React fragment so the conditional renders valid sibling JSX elements.
+- Resolve the Next.js production build syntax error reported at the Bank verification panel in `web/src/app/page.tsx`.
+
+---
+
 ## 2026-12-07 — Configure badge emojis and polish balance layout
 
 ### Changed
