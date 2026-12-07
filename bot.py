@@ -193,8 +193,10 @@ class EconomyProfileView(discord.ui.LayoutView):
     ) -> None:
         super().__init__(timeout=None)
         if balance_section is not None:
-            profile_content = discord.ui.TextDisplay(f"## {heading}")
-            content = [discord.ui.TextDisplay(balance_section)]
+            # Keep the balance details in the same section as the avatar so
+            # Components V2 does not leave a large empty area beside the thumbnail.
+            profile_content = discord.ui.TextDisplay(f"## {heading}\n{balance_section}")
+            content = []
         elif description_sections is not None:
             profile_content = discord.ui.TextDisplay(f"## {heading}")
             intro_section, details_section = description_sections
