@@ -1,3 +1,18 @@
+## 2026-12-07 — Standardize badge display across profiles and banks
+
+### Changed
+- Display a single badge emoji only, without badge names or extra text, in the profile and balance headings.
+- Make a user-specific badge assignment override role-derived badges; when no user override exists, use the highest-priority assigned role badge.
+- Show the bank owner's badge emoji in the bank profile.
+- Show each member's badge emoji in the bank members leaderboard.
+- Keep configured custom emoji markup as the preferred badge artwork.
+
+### Notes
+- Existing self-service hidden-badge preferences continue to apply.
+- Tests were updated for single-badge priority and emoji-only rendering; a full test run is still required.
+
+---
+
 ## 2026-12-07 — Prevent dashboard crash when bank status is missing
 
 ### Fixed
