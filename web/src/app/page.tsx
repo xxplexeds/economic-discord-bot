@@ -1438,7 +1438,8 @@ export default function Home() {
             <p className="muted">Control the shared-bank system for this server. Shutting down or placing the bank in maintenance mode blocks banking commands and new changes; existing balances, memberships, and transaction history are preserved.</p>
             {bankControlsError
               ? <div className="alert error"><span>Could not load bank controls: {bankControlsError}</span><button className="button secondary" type="button" onClick={() => void reloadBankControls()}>Retry</button></div>
-              : bankControls && <form className="bank-form" onSubmit={(event) => void saveBankControls(event)}>
+              : bankControls && <>
+                <form className="bank-form" onSubmit={(event) => void saveBankControls(event)}>
                   <div className="form-grid">
                     <label className="economy-test-toggle">
                       <input type="checkbox" checked={bankControls.bank_enabled} onChange={(event) => {
@@ -1487,6 +1488,7 @@ export default function Home() {
                         <button className="button danger" type="button" onClick={() => void revokeBadge(assignment)} disabled={saving}>Revoke</button>
                       </div>)}
                 </div>
+              </>}
           </article>
 
           <article id="badge-admin" className="panel lookup-panel">
