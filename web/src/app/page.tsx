@@ -204,7 +204,7 @@ export default function Home() {
   const [badgeAdminData, setBadgeAdminData] = useState<BadgeAdminData | null>(null);
   const [badgeAdminError, setBadgeAdminError] = useState("");
   const [badgeTargetId, setBadgeTargetId] = useState("");
-  const [selectedBadgeTypes, setSelectedBadgeTypes] = useState<string[]>(["verified"]);
+  const [selectedBadgeType, setSelectedBadgeType] = useState("");
   const [badgeAssetArchive, setBadgeAssetArchive] = useState<File | null>(null);
   const [memberBadgeState, setMemberBadgeState] = useState<MemberBadgeState | null>(null);
   const [hiddenBadgeTypes, setHiddenBadgeTypes] = useState<string[]>([]);
@@ -474,7 +474,7 @@ export default function Home() {
 
   async function assignBadges(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!auth || !badgeTargetId.trim() || selectedBadgeTypes.length === 0) return;
+    if (!auth || !badgeTargetId.trim() || !selectedBadgeType) return;
     if (!/^\d{5,20}$/.test(badgeTargetId.trim())) {
       setError("Enter a valid Discord ID.");
       return;
@@ -489,12 +489,13 @@ export default function Home() {
         body: JSON.stringify({
           target_type: "user",
           target_id: badgeTargetId.trim(),
-          badge_types: selectedBadgeTypes,
+          badge_types: [selectedBadgeType],
         }),
       });
       setBadgeAdminData(data);
       setBadgeTargetId("");
-      setNotice("Badge assignments saved.");
+      setSelectedBadgeType("");
+      setNotice("Member badge set successfully.");
     } catch (requestError) {
       setError(errorText(requestError));
     } finally {
@@ -1433,33 +1434,23 @@ export default function Home() {
               <div><p className="eyebrow">BADGE ASSIGNMENTS</p><h3>Manage member badges</h3></div>
               <span className="panel-symbol">🏅</span>
             </div>
-            <p className="muted">Enter a member's Discord User ID, choose the badges to assign, and submit. Only authorized Admin Console users can assign or revoke badges; members can only change their own display preferences.</p>
+            <p className="muted">Enter a member's Discord User ID, choose one badge, then select Set. Setting a new badge replaces that member's previous individual badge. Only authorized Admin Console users can assign or revoke badges; members can only change their own display preferences.</p>
             {badgeAdminError
               ? <div className="alert error"><span>Could not load badges: {badgeAdminError}</span><button className="button secondary" type="button" onClick={() => void reloadAdminBadges()}>Retry</button></div>
               : badgeAdminData && <>
                 <form className="bank-form" onSubmit={(event) => void assignBadges(event)}>
                   <label>Member Discord User ID
-                    <input value={badgeTargetId} onChange={(event) => setBadgeTargetId(event.target.value)} inputMode="numeric" pattern="[0-9]{5,20}" maxLength={20} placeholder="Enter the member's Discord User ID" required />
+                    <input value={badgeTargetId} onChange={(event) => { setBadgeTargetId(event.target.value); setSelectedBadgeType(""); }} inputMode="numeric" pattern="[0-9]{5,20}" maxLength={20} placeholder="Enter the member's Discord User ID" required />
                     <small>Enter the numeric User ID of a member in this server.</small>
                   </label>
-                  <div className="access-role-list">
-                    <h4>Select badge types</h4>
-                    <div className="form-grid">
-                      {badgeAdminData.types.map((badge) => <label className="economy-test-toggle" key={badge.type}>
-                        <input
-                          type="checkbox"
-                          checked={selectedBadgeTypes.includes(badge.type)}
-                          onChange={(event) => setSelectedBadgeTypes((current) =>
-                            event.target.checked
-                              ? [...current, badge.type]
-                              : current.filter((type) => type !== badge.type)
-                          )}
-                        />
-                        <span><strong>{badge.emoji} {badge.label}</strong><small>{badge.type}</small></span>
-                      </label>)}
-                    </div>
-                  </div>
-                  <div className="form-actions"><span>{selectedBadgeTypes.length} badge type(s) selected</span><button className="button primary" type="submit" disabled={saving || !badgeTargetId.trim() || selectedBadgeTypes.length === 0}>{saving ? "Saving..." : "Assign badges"}</button></div>
+                  {/^\d{5,20}$/.test(badgeTargetId.trim()) && <label>Choose a badge
+                    <select value={selectedBadgeType} onChange={(event) => setSelectedBadgeType(event.target.value)} required>
+                      <option value="">Select a badge...</option>
+                      {badgeAdminData.types.map((badge) => <option key={badge.type} value={badge.type}>{badge.emoji} {badge.label}</option>)}
+                    </select>
+                    <small>Only one individual badge can be set per member. This replaces their previous individual badge.</small>
+                  </label>}
+                  <div className="form-actions"><span>{selectedBadgeType ? badgeAdminData.types.find((badge) => badge.type === selectedBadgeType)?.label : "No badge selected"}</span><button className="button primary" type="submit" disabled={saving || !/^\d{5,20}$/.test(badgeTargetId.trim()) || !selectedBadgeType}>{saving ? "Setting..." : "Set"}</button></div>
                 </form>
 
                 <div className="access-role-list">

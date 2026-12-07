@@ -1,3 +1,18 @@
+## 2026-12-07 — Simplify individual member badge assignment
+
+### Changed
+- Reworked Manage Member Badges into a Discord User ID field followed by a single badge dropdown and a Set button.
+- Show the badge dropdown after a valid numeric Discord User ID has been entered.
+- Restrict individual member assignments to one selected badge at a time.
+- Setting a new individual badge replaces the member's previous individual badge assignment, while role-based badge assignments remain unchanged.
+- Record the replaced and newly assigned badge types in the admin audit log.
+
+### Notes
+- Existing badge artwork, role badge assignments, member visibility preferences, and revoke controls are unchanged.
+- Full tests and deployment verification are still required.
+
+---
+
 ## 2026-12-07 — Prevent dashboard crash when bank status is missing
 
 ### Fixed
