@@ -384,7 +384,8 @@ async def respond_to_bank_invite(
     try:
         async with session_scope() as session:
             async with session.begin():
-                await ensure_bank_action_enabled(session, guild_id, "invitations")
+                if accept:
+                    await ensure_bank_action_enabled(session, guild_id, "invitations")
                 result = await session.execute(
                     select(BankInvite, Bank)
                     .join(Bank, Bank.id == BankInvite.bank_id)
