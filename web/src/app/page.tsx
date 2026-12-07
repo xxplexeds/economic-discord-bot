@@ -1190,8 +1190,6 @@ export default function Home() {
       setOverview(null);
       setBankProfile(null);
       setBanks([]);
-      setBankControls(null);
-      setBankControlsError("");
       setBadgeAdminData(null);
       setBadgeAdminError("");
       setMemberBadgeState(null);
