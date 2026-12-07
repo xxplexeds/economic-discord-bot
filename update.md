@@ -1,3 +1,16 @@
+## 2026-12-07 — Fix member badge selector dashboard build
+
+### Fixed
+- Replace a stale multi-badge state setter with the current single-badge setter when refreshing available badge definitions.
+- Preserve the selected badge only when it still exists in the refreshed badge list; otherwise clear the selection.
+- Resolve the Next.js TypeScript error: `Cannot find name 'setSelectedBadgeTypes'`.
+
+### Notes
+- Railway's production build log showed that compilation succeeded but type checking failed in `web/src/app/page.tsx`.
+- A fresh Railway deployment build is still required to verify the fix.
+
+---
+
 ## 2026-12-07 — Simplify individual member badge assignment
 
 ### Changed
