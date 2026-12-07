@@ -1,5 +1,16 @@
 # Fihcoin Economic Bot — Update Log
 
+## 2026-12-07 — Configure badge emojis and polish balance layout
+
+### Changed
+- Use the supplied Discord server emoji IDs for Administrator, Moderator, Tester, Verified, and Verified Plus badges.
+- Reuse the supplied Verified and Verified Plus emojis for Bank Verified and Bank Verified+.
+- Move the wallet amount into the same Components V2 section as the balance title and member avatar, keeping the balance content grouped together and reducing the empty space beside the thumbnail.
+- Add tests confirming all seven badge types use the requested emoji markup.
+
+---
+
+
 ## 2026-12-07 — Fix Discord dashboard loading and badge display
 
 ### Fixed
