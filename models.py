@@ -85,6 +85,41 @@ class BankSystemSettings(Base):
     )
 
 
+class BadgeAssignment(Base):
+    """A manually granted badge attached to one member or Discord role."""
+    __tablename__ = "badge_assignments"
+    __table_args__ = (
+        CheckConstraint("target_type IN ('user', 'role')", name="ck_badge_assignment_target_type"),
+        UniqueConstraint(
+            "guild_id", "target_type", "target_id", "badge_type",
+            name="uq_badge_assignment_target_type",
+        ),
+        Index("ix_badge_assignments_guild_target", "guild_id", "target_type", "target_id"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    guild_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    target_type: Mapped[str] = mapped_column(String(8), nullable=False)
+    target_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    badge_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    assigned_by: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+
+class MemberBadgePreference(Base):
+    """Badge visibility preferences for an individual economy member."""
+    __tablename__ = "member_badge_preferences"
+    __table_args__ = (
+        UniqueConstraint("guild_id", "discord_user_id", name="uq_member_badge_preference"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    guild_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    discord_user_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    hidden_badge_types: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list, server_default="[]")
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
+
+
 class BankMembership(Base):
     __tablename__ = "bank_memberships"
     __table_args__ = (
