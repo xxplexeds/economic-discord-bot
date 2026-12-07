@@ -480,6 +480,78 @@ export default function Home() {
     }
   }, []);
 
+  async function assignBadges(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!auth || !badgeTargetId.trim() || selectedBadgeTypes.length === 0) return;
+    if (!/^\\d{5,20}$/.test(badgeTargetId.trim())) {
+      setError("Enter a valid Discord ID.");
+      return;
+    }
+    setSaving(true);
+    setError("");
+    setNotice("");
+    try {
+      const data = await apiRequest<BadgeAdminData>("/api/admin/badges", {
+        method: "POST",
+        headers: { "X-CSRF-Token": auth.csrf_token },
+        body: JSON.stringify({
+          target_type: badgeTargetType,
+          target_id: badgeTargetId.trim(),
+          badge_types: selectedBadgeTypes,
+        }),
+      });
+      setBadgeAdminData(data);
+      setBadgeTargetId("");
+      setNotice("Badge assignments saved.");
+    } catch (requestError) {
+      setError(errorText(requestError));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function revokeBadge(assignment: BadgeAssignment) {
+    if (!auth) return;
+    if (!window.confirm("Revoke " + assignment.badge_label + " from " + assignment.target_name + "?")) return;
+    setSaving(true);
+    setError("");
+    setNotice("");
+    try {
+      const data = await apiRequest<BadgeAdminData>("/api/admin/badges/" + assignment.id, {
+        method: "DELETE",
+        headers: { "X-CSRF-Token": auth.csrf_token },
+      });
+      setBadgeAdminData(data);
+      setNotice(assignment.badge_label + " was revoked.");
+    } catch (requestError) {
+      setError(errorText(requestError));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function saveMemberBadgePreferences(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!auth) return;
+    setSaving(true);
+    setError("");
+    setNotice("");
+    try {
+      const state = await apiRequest<MemberBadgeState>("/api/me/badges", {
+        method: "PUT",
+        headers: { "X-CSRF-Token": auth.csrf_token },
+        body: JSON.stringify({ hidden_badge_types: hiddenBadgeTypes }),
+      });
+      setMemberBadgeState(state);
+      setHiddenBadgeTypes(state.hidden_badge_types);
+      setNotice("Your badge display preferences were saved.");
+    } catch (requestError) {
+      setError(errorText(requestError));
+    } finally {
+      setSaving(false);
+    }
+  }
+
   async function searchMembers(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setError("");
