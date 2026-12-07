@@ -13,6 +13,7 @@ from discord import app_commands
 from discord.ext import commands, tasks
 from sqlalchemy import func, select, update
 
+from badges import get_visible_badges_for_member
 from bank_images import center_crop_bank_banner
 from balance_access import (
     can_manage_balance_command_roles,
@@ -3742,6 +3743,19 @@ async def inventory(interaction: discord.Interaction) -> None:
     )
 
 
+async def _member_badge_display_suffix(member: discord.Member) -> str:
+    try:
+        badges = await get_visible_badges_for_member(
+            member.guild.id,
+            member.id,
+            [role.id for role in member.roles],
+        )
+    except Exception:
+        logger.exception("Could not load badges for Discord member %s", member.id)
+        return ""
+    return "".join(f" {badge['emoji']}" for badge in badges)
+
+
 @bot.tree.command(
     name="balance",
     description="View your Fihcoin balance or look up another server member.",
@@ -3776,8 +3790,9 @@ async def balance(
         )
         return
 
+    badge_suffix = await _member_badge_display_suffix(target)
     view = EconomyProfileView(
-        heading=f"{target.mention}'s Fihcoin Balance",
+        heading=f"{target.mention}{badge_suffix}'s Fihcoin Balance",
         description="",
         balance_section=f"**Wallet:** **{wallet:,.2f} {FIHCOIN}**",
         avatar_url=target.display_avatar.url,
@@ -3820,13 +3835,14 @@ async def profile(
         )
         return
 
+    badge_suffix = await _member_badge_display_suffix(target)
     account_created = (
         f"<t:{int(created_at.timestamp())}:D>"
         if created_at is not None
         else "Unavailable"
     )
     view = EconomyProfileView(
-        heading=f"🎃 {target.display_name}'s Fihcoin Profile",
+        heading=f"🎃 {target.display_name}{badge_suffix}'s Fihcoin Profile",
         description="",
         description_sections=(
             f"**Member:** {target.mention}\n"
