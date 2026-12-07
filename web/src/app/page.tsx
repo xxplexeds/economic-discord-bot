@@ -1549,7 +1549,7 @@ export default function Home() {
                     <div className="form-actions"><span>{Object.keys(badgeAdminData.assets || {}).length} of 7 badge artworks stored</span><button className="button secondary" type="submit" disabled={saving || !badgeAssetArchive}>{saving ? "Importing..." : "Import badge ZIP"}</button></div>
                   </form>
                 </div>
-                <div className="access-role-list shop-item-list>
+                <div className="access-role-list shop-item-list">
                   <h4>Current assignments</h4>
                   {badgeAdminData.assignments.length === 0
                     ? <p className="muted">No badges have been assigned yet.</p>
