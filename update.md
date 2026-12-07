@@ -1,5 +1,24 @@
 # Fihcoin Economic Bot — Update Log
 
+## 2026-12-07 — Fix Discord dashboard loading and badge display
+
+### Fixed
+- Cache read-only Discord guild, channel, role, and member lookups briefly to prevent duplicate dashboard requests from repeatedly hitting the Discord API.
+- Serialize matching cache misses so the Logging destination and Challenges panels can reuse one channel-list request.
+- Replace the misleading generic membership error with Discord-status-specific guidance for invalid tokens, missing access or permissions, missing resources, and rate limits.
+- Normalize an optional `Bot ` prefix from the API service's Discord token before sending the authorization header.
+- Make badge rendering tolerate a member object without a cached roles list, so individual-user badges can still be resolved.
+- Show each visible badge's label beside its custom emoji or Unicode fallback, so badges remain identifiable when the bot cannot register custom server emojis.
+- Avoid reattempting badge emoji registration on every command once a guild emoji cache has been populated.
+
+### Notes
+- The bot service must be redeployed as well as the API service for the updated `/balance` and `/profile` badge renderer to take effect.
+- Channel and role metadata is cached for 60 seconds; member lookups are cached for 15 seconds.
+- Discord permissions and deployment environment variables still need to be valid; the dashboard now reports the failing resource and likely correction instead of mislabeling every error as a membership issue.
+
+---
+
+
 ## 2026-12-07 — Add Admin Console bank and badge management
 
 ### Added
