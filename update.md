@@ -6,7 +6,8 @@
 - Added persistent per-server bank controls for global availability, maintenance mode, bank creation, transfers, and invitations.
 - Added an Admin Console Bank panel with an emergency shutdown confirmation and a configurable maintenance message.
 - Added admin-only API endpoints for reading and saving bank controls, with CSRF protection and an audit entry for every settings update.
-- Enforced shutdown, maintenance, and feature switches in the Discord bank command group and banking service operations.
+- Enforced shutdown, maintenance, and feature switches in the Discord bank command group, banking service operations, and admin membership reassignment endpoint.
+- Kept invitation review and declines available when new invitations are disabled.
 - Preserved bank balances, memberships, and transaction history when banking is disabled or placed into maintenance.
 
 ### Notes
