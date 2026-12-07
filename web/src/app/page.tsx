@@ -200,6 +200,7 @@ export default function Home() {
   const [overview, setOverview] = useState<AdminOverview | null>(null);
   const [members, setMembers] = useState<AdminMember[]>([]);
   const [banks, setBanks] = useState<BankSummary[]>([]);
+  const [bankAdminError, setBankAdminError] = useState("");
   const [badgeAdminData, setBadgeAdminData] = useState<BadgeAdminData | null>(null);
   const [badgeAdminError, setBadgeAdminError] = useState("");
   const [badgeTargetId, setBadgeTargetId] = useState("");
@@ -284,6 +285,20 @@ export default function Home() {
     const data = await apiRequest<ShopManagementData>("/api/admin/shop");
     setShopItems(data.items);
     setShopRoles(data.roles);
+  }, []);
+
+  const reloadAdminBanks = useCallback(async () => {
+    setBankAdminError("");
+    try {
+      const data = await apiRequest<{ items: BankSummary[] }>("/api/admin/banks");
+      setBanks(data.items);
+      setSelectedAdminBankId((current) =>
+        data.items.some((bank) => bank.id === current) ? current : data.items[0]?.id || ""
+      );
+    } catch (requestError) {
+      setBanks([]);
+      setBankAdminError(errorText(requestError));
+    }
   }, []);
 
 
@@ -383,6 +398,17 @@ export default function Home() {
     try {
       const signedIn = await apiRequest<Auth>("/auth/me");
       setAuth(signedIn);
+      if (signedIn.is_admin) {
+        await Promise.all([reloadAdminBanks(), reloadAdminBadges()]);
+        setOverview(await apiRequest<AdminOverview>("/api/admin/overview").catch(() => null));
+      } else {
+        setOverview(null);
+        setBanks([]);
+        setSelectedAdminBankId("");
+        setBankAdminError("");
+        setBadgeAdminData(null);
+        setBadgeAdminError("");
+      }
       const [profile, history, memberBank] = await Promise.all([
         apiRequest<Dashboard>("/api/me"),
         apiRequest<TransactionPage>(`/api/me/transactions?limit=8&offset=${offset}`),
@@ -421,23 +447,7 @@ export default function Home() {
         setShopItems([]);
         setShopRoles([]);
       }
-      if (signedIn.is_admin) {
-        const [bankList, badgeData] = await Promise.all([
-          apiRequest<{ items: BankSummary[] }>("/api/admin/banks"),
-          apiRequest<BadgeAdminData>("/api/admin/badges"),
-        ]);
-        setBanks(bankList.items);
-        setSelectedAdminBankId((current) => bankList.items.some((bank) => bank.id === current) ? current : bankList.items[0]?.id || "");
-        setBadgeAdminData(badgeData);
-        const adminOverview = await apiRequest<AdminOverview>("/api/admin/overview").catch(() => null);
-        setOverview(adminOverview);
-      } else {
-        setOverview(null);
-        setBanks([]);
-        setSelectedAdminBankId("");
-        setBadgeAdminData(null);
-        setBadgeAdminError("");
-      }
+
     } catch (requestError) {
       const sessionExpired = requestError instanceof ApiError && requestError.status === 401;
       setError(sessionExpired ? "" : errorText(requestError));
@@ -450,7 +460,7 @@ export default function Home() {
     } finally {
       setBusy(false);
     }
-  }, [loadShopData, reloadChallengeData, reloadCommandRoles, reloadEconomyLogging, reloadEconomyTestAccess, reloadMemberBadges]);
+  }, [loadShopData, reloadAdminBanks, reloadAdminBadges, reloadChallengeData, reloadCommandRoles, reloadEconomyLogging, reloadEconomyTestAccess, reloadMemberBadges]);
 
   useEffect(() => {
     void loadPage();
