@@ -43,12 +43,12 @@ class BadgeDisplayTests(unittest.TestCase):
         )
         self.assertEqual(suffix, "  ✅ Verified")
 
-    def test_custom_badge_emoji_is_rendered_with_its_label(self):
+    def test_configured_server_emoji_takes_precedence_over_uploaded_artwork(self):
         suffix = build_badge_display_suffix(
-            [{"type": "verified", "label": "Verified", "emoji": "✅"}],
+            [{"type": "verified", "label": "Verified", "emoji": "<:verified:1579321617274900640>"}],
             {"verified": "<:fih_badge_verified:123456789>"},
         )
-        self.assertEqual(suffix, "  <:fih_badge_verified:123456789> Verified")
+        self.assertEqual(suffix, "  <:verified:1579321617274900640> Verified")
 
     def test_members_can_hide_badges_without_removing_assignments(self):
         assigned = ["administrator", "verified", "bank-verified-plus"]
