@@ -1549,7 +1549,7 @@ class BankCommandGroup(app_commands.Group):
         command_name = interaction.command.name if interaction.command else ""
         if command_name == "create" and not controls["allow_creation"]:
             return await deny("Creating new banks is currently disabled by administrators.")
-        if command_name in {"invite", "invites", "accept", "decline"} and not controls["allow_invitations"]:
+        if command_name in {"invite", "accept"} and not controls["allow_invitations"]:
             return await deny("Bank invitations are currently disabled by administrators.")
         if command_name in {"deposit", "withdraw"} and not controls["allow_transfers"]:
             return await deny("Bank deposits and withdrawals are currently disabled by administrators.")
