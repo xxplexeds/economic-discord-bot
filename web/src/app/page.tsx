@@ -216,6 +216,8 @@ export default function Home() {
   const [badgeTargetId, setBadgeTargetId] = useState("");
   const [selectedBadgeTypes, setSelectedBadgeTypes] = useState<string[]>(["verified"]);
   const [badgeAssetArchive, setBadgeAssetArchive] = useState<File | null>(null);
+  const [bankVerificationUserId, setBankVerificationUserId] = useState("");
+  const [bankVerificationTypes, setBankVerificationTypes] = useState<string[]>(["bank-verified"]);
   const [memberBadgeState, setMemberBadgeState] = useState<MemberBadgeState | null>(null);
   const [hiddenBadgeTypes, setHiddenBadgeTypes] = useState<string[]>([]);
   const [memberBadgeError, setMemberBadgeError] = useState("");
@@ -512,6 +514,36 @@ export default function Home() {
     }
   }
 
+
+  async function verifyBankMember(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!auth || !bankVerificationUserId.trim() || bankVerificationTypes.length === 0) return;
+    if (!/^[0-9]{5,20}$/.test(bankVerificationUserId.trim())) {
+      setError("Enter a valid Discord ID.");
+      return;
+    }
+    setSaving(true);
+    setError("");
+    setNotice("");
+    try {
+      const data = await apiRequest<BadgeAdminData>("/api/admin/badges", {
+        method: "POST",
+        headers: { "X-CSRF-Token": auth.csrf_token },
+        body: JSON.stringify({
+          target_type: "user",
+          target_id: bankVerificationUserId.trim(),
+          badge_types: bankVerificationTypes,
+        }),
+      });
+      setBadgeAdminData(data);
+      setBankVerificationUserId("");
+      setNotice("Bank verification badges assigned.");
+    } catch (requestError) {
+      setError(errorText(requestError));
+    } finally {
+      setSaving(false);
+    }
+  }
 
   async function uploadBadgeAssets(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -1434,7 +1466,27 @@ export default function Home() {
                   </div>
                   <label>Maintenance message<textarea value={bankControls.maintenance_message} maxLength={500} onChange={(event) => setBankControls({ ...bankControls, maintenance_message: event.target.value })} placeholder="Message shown while maintenance mode is enabled" /></label>
                   <div className="form-actions"><span>Changes are logged to the admin audit history.</span><button className="button primary" type="submit" disabled={saving}>{saving ? "Saving..." : "Save bank settings"}</button></div>
-                </form>}
+
+                </form>
+                <div className="access-role-list bank-verification">
+                  <h4>Bank verification</h4>
+                  <p className="muted">Verify an individual member and award Bank Verified or Bank Verified+. Verification is manual; bank membership alone never grants either badge.</p>
+                  <form className="bank-form" onSubmit={(event) => void verifyBankMember(event)}>
+                    <label>Member Discord ID<input value={bankVerificationUserId} onChange={(event) => setBankVerificationUserId(event.target.value)} inputMode="numeric" pattern="[0-9]{5,20}" maxLength={20} placeholder="Enter the member's Discord ID" required /></label>
+                    <div className="form-grid">
+                      <label className="economy-test-toggle"><input type="checkbox" checked={bankVerificationTypes.includes("bank-verified")} onChange={(event) => setBankVerificationTypes((current) => event.target.checked ? [...current.filter((type) => type !== "bank-verified"), "bank-verified"] : current.filter((type) => type !== "bank-verified"))} /><span><strong>🏦 Bank Verified</strong><small>Standard bank verification badge.</small></span></label>
+                      <label className="economy-test-toggle"><input type="checkbox" checked={bankVerificationTypes.includes("bank-verified-plus")} onChange={(event) => setBankVerificationTypes((current) => event.target.checked ? [...current.filter((type) => type !== "bank-verified-plus"), "bank-verified-plus"] : current.filter((type) => type !== "bank-verified-plus"))} /><span><strong>💎 Bank Verified+</strong><small>Enhanced bank verification badge.</small></span></label>
+                    </div>
+                    <div className="form-actions"><span>{bankVerificationTypes.length} verification badge(s) selected</span><button className="button primary" type="submit" disabled={saving || !bankVerificationUserId.trim() || bankVerificationTypes.length === 0}>{saving ? "Saving..." : "Verify member"}</button></div>
+                  </form>
+                  <h4>Individual bank verifications</h4>
+                  {(badgeAdminData?.assignments.filter((item) => item.target_type === "user" && item.badge_type.startsWith("bank-verified")) || []).length === 0
+                    ? <p className="muted">No individual bank verification badges assigned yet.</p>
+                    : badgeAdminData?.assignments.filter((item) => item.target_type === "user" && item.badge_type.startsWith("bank-verified")).map((assignment) => <div className="access-role-row" key={assignment.id}>
+                        <span><strong>{assignment.badge_emoji} {assignment.badge_label}</strong><small>{assignment.target_name} · ID {assignment.target_id}</small></span>
+                        <button className="button danger" type="button" onClick={() => void revokeBadge(assignment)} disabled={saving}>Revoke</button>
+                      </div>)}
+                </div>
           </article>
 
           <article id="badge-admin" className="panel lookup-panel">
