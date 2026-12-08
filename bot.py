@@ -698,7 +698,7 @@ class LeaderboardView(discord.ui.LayoutView):
             ):
                 marker = medals[index - 1] if index <= 3 else f"**#{index}**"
                 lines.append(
-                    f"{marker} <@{member_id}> — **{total_balance:,.2f} {FIHCOIN}**"
+                    f"{marker} 👤 <@{member_id}> — **{total_balance:,.2f} {FIHCOIN}**"
                 )
             rankings = "\n".join(lines)
 
@@ -1628,6 +1628,7 @@ class BankMembersLeaderboardView(discord.ui.LayoutView):
         bank_name: str,
         entries: list[BankMemberLeaderboardEntry],
         total_count: int,
+        owner_discord_id: int | None = None,
     ) -> None:
         super().__init__(timeout=None)
         if not entries:
@@ -1639,7 +1640,11 @@ class BankMembersLeaderboardView(discord.ui.LayoutView):
                 member_id = entry.discord_user_id
                 balance = entry.total_balance
                 marker = medals[rank - 1] if rank <= 3 else f"**#{rank}**"
-                lines.append(f"{marker} <@{member_id}> — **{balance:,.2f} {FIHCOIN}**")
+                badge = " 👑" if member_id == owner_discord_id else " 👤"
+                lines.append(
+                    f"{marker}{badge} <@{member_id}> — "
+                    f"**{balance:,.2f} {FIHCOIN}**"
+                )
             rankings = "\n".join(lines)
             if total_count > len(entries):
                 rankings += f"\n-# Showing top {len(entries)} of {total_count:,} members"
@@ -1669,6 +1674,7 @@ class BankMembersLeaderboardButton(discord.ui.Button):
         guild_id: int,
         bank_id: UUID,
         bank_name: str,
+        owner_discord_id: int | None = None,
     ) -> None:
         super().__init__(
             label="Members leaderboard",
@@ -1678,6 +1684,7 @@ class BankMembersLeaderboardButton(discord.ui.Button):
         self.guild_id = guild_id
         self.bank_id = bank_id
         self.bank_name = bank_name
+        self.owner_discord_id = owner_discord_id
 
     async def callback(self, interaction: discord.Interaction) -> None:
         if interaction.user.id != self.requester_id:
@@ -1708,6 +1715,7 @@ class BankMembersLeaderboardButton(discord.ui.Button):
                 bank_name=self.bank_name,
                 entries=entries,
                 total_count=total_count,
+                owner_discord_id=self.owner_discord_id,
             ),
             ephemeral=True,
             allowed_mentions=discord.AllowedMentions.none(),
@@ -1728,7 +1736,7 @@ class BankLeaderboardView(discord.ui.LayoutView):
                 lines.append(
                     f"{marker} **{discord.utils.escape_markdown(bank.name)}** — "
                     f"**{bank.balance:,.2f} {FIHCOIN}** "
-                    f"· <@{bank.owner_discord_id}> · {entry.member_count:,} members"
+                    f"· 👑 <@{bank.owner_discord_id}> · 👥 {entry.member_count:,} members"
                 )
             rankings = "\n".join(lines)
 
@@ -1800,7 +1808,8 @@ class BankDirectoryView(discord.ui.LayoutView):
             rows = "\n".join(
                 f"**{discord.utils.escape_markdown(entry.bank.name)}** — "
                 f"**{entry.bank.balance:,.2f} {FIHCOIN}** "
-                f"· <@{entry.bank.owner_discord_id}> · {entry.member_count:,} members"
+                f"· 👑 <@{entry.bank.owner_discord_id}> "
+                f"· 👥 {entry.member_count:,} members"
                 for entry in self.entries
             )
         self.add_item(
@@ -1889,11 +1898,11 @@ def bank_details_view(
     )
     body = (
         f"{description}"
-        f"**Owner:** <@{bank.owner_discord_id}>\n"
-        f"**Members ({details.member_count:,}):** {member_text}\n"
-        f"**Vault:** {bank.balance:,.2f} {FIHCOIN} / "
+        f"**👑 Owner:** <@{bank.owner_discord_id}>\n"
+        f"**👥 Members ({details.member_count:,}):** {member_text}\n"
+        f"**🏦 Vault:** {bank.balance:,.2f} {FIHCOIN} / "
         f"{capacity:,.2f} {FIHCOIN}\n"
-        f"**Storage level:** {bank.upgrade_level}"
+        f"**⬆️ Storage level:** {bank.upgrade_level}"
     )
     view = _bank_layout_view(
         (
@@ -1912,6 +1921,7 @@ def bank_details_view(
                 guild_id=bank.guild_id,
                 bank_id=bank.id,
                 bank_name=bank.name,
+                owner_discord_id=bank.owner_discord_id,
             )
         )
     )
@@ -1996,7 +2006,7 @@ def _bank_profile_view(
         f"## 🏦 {discord.utils.escape_markdown(name)}",
         (
             f"{discord.utils.escape_markdown(description) if description else empty_description}\n\n"
-            f"**Owner:** <@{owner_discord_id}>"
+            f"**👑 Owner:** <@{owner_discord_id}>"
         ),
         banner_url=banner_url,
         logo_url=logo_url,
@@ -3874,7 +3884,7 @@ async def profile(
         else "Unavailable"
     )
     view = EconomyProfileView(
-        heading=f"🎃 {target.display_name}{badge_suffix}'s Fihcoin Profile",
+        heading=f"{target.mention}{badge_suffix}'s Fihcoin Profile",
         description="",
         description_sections=(
             f"**Member:** {target.mention}\n"

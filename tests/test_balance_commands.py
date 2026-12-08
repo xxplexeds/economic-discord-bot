@@ -46,13 +46,42 @@ class BalanceCommandTests(unittest.TestCase):
             avatar_url="https://example.com/avatar.png",
             balance_section="**Wallet:** **15.00 Fihcoins**",
         )
-        content = "\n".join(
-            child.content
-            for child in view.children[0].children
-            if hasattr(child, "content")
-        )
+        text_parts = []
+
+        def collect(item):
+            if hasattr(item, "content"):
+                text_parts.append(item.content)
+            for nested in getattr(item, "children", []):
+                collect(nested)
+
+        collect(view)
+        content = "\n".join(text_parts)
         self.assertEqual(content.count("15.00"), 1)
         self.assertNotIn("Total", content)
+
+    def test_profile_heading_uses_mention_instead_of_display_name_labels(self):
+        view = EconomyProfileView(
+            heading="<@456>'s Fihcoin Profile",
+            description="",
+            avatar_url="https://example.com/avatar.png",
+            description_sections=(
+                "**Member:** <@456>",
+                "**Wallet:** **15.00 Fihcoins**",
+            ),
+        )
+        text_parts = []
+
+        def collect(item):
+            if hasattr(item, "content"):
+                text_parts.append(item.content)
+            for nested in getattr(item, "children", []):
+                collect(nested)
+
+        collect(view)
+        text = "\n".join(text_parts)
+        self.assertIn("<@456>'s Fihcoin Profile", text)
+        self.assertNotIn("Administrator", text)
+        self.assertNotIn("Verified", text)
 
     def test_only_designated_user_can_manage_role_assignments(self):
         self.assertTrue(can_manage_balance_command_roles(BALANCE_COMMAND_MANAGER_DISCORD_ID))
