@@ -17,6 +17,7 @@ from models import (
     BankInvite,
     BankMembership,
     BankRequest,
+    BankSystemSettings,
     BankTransaction,
     Player,
 )
@@ -29,8 +30,64 @@ MONEY_CENT = Decimal("0.01")
 FIHCOIN = "<:fihcoin:1575710572907987064>"
 
 
+DEFAULT_BANK_MAINTENANCE_MESSAGE = "The bank is temporarily unavailable. Please try again later."
+
+
+def bank_action_disabled_reason(settings, action: str) -> Optional[str]:
+    """Return a user-safe reason when a bank action is unavailable."""
+    if action not in {"management", "creation", "invitations", "transfers"}:
+        raise ValueError(f"Unsupported bank action: {action}")
+
+    if settings is None:
+        return None
+    if not getattr(settings, "bank_enabled", True):
+        return "The bank has been shut down by an administrator."
+    if getattr(settings, "maintenance_enabled", False):
+        return (
+            getattr(settings, "maintenance_message", None)
+            or DEFAULT_BANK_MAINTENANCE_MESSAGE
+        )
+    if action == "creation" and not getattr(settings, "allow_creation", True):
+        return "Creating new banks is currently disabled by administrators."
+    if action == "invitations" and not getattr(settings, "allow_invitations", True):
+        return "Bank invitations are currently disabled by administrators."
+    if action == "transfers" and not getattr(settings, "allow_transfers", True):
+        return "Bank deposits and withdrawals are currently disabled by administrators."
+    return None
+
+
+async def ensure_bank_action_enabled(session, guild_id: int, action: str) -> None:
+    settings = await session.get(BankSystemSettings, guild_id)
+    reason = bank_action_disabled_reason(settings, action)
+    if reason:
+        raise BankError(reason)
+
+
+async def get_bank_system_controls(guild_id: int) -> dict[str, object]:
+    """Return bank controls, including safe defaults before settings are saved."""
+    async with session_scope() as session:
+        settings = await session.get(BankSystemSettings, guild_id)
+        return {
+            "bank_enabled": settings.bank_enabled if settings else True,
+            "maintenance_enabled": settings.maintenance_enabled if settings else False,
+            "allow_creation": settings.allow_creation if settings else True,
+            "allow_transfers": settings.allow_transfers if settings else True,
+            "allow_invitations": settings.allow_invitations if settings else True,
+            "maintenance_message": (
+                settings.maintenance_message
+                if settings
+                else DEFAULT_BANK_MAINTENANCE_MESSAGE
+            ),
+        }
+
+
 class BankError(ValueError):
     """An expected bank action that cannot be completed."""
+
+
+def ensure_bank_not_suspended(bank: Bank) -> None:
+    if getattr(bank, "admin_status", "unverified") == "suspended":
+        raise BankError("This bank has been suspended by an administrator. Contact the server team for help.")
 
 
 class BankInviteDetails(NamedTuple):
@@ -126,6 +183,7 @@ async def create_bank(
     try:
         async with session_scope() as session:
             async with session.begin():
+                await ensure_bank_action_enabled(session, guild_id, "creation")
                 existing_membership = await session.scalar(
                     select(BankMembership.id).where(
                         BankMembership.guild_id == guild_id,
@@ -193,6 +251,7 @@ async def update_bank_profile(
     try:
         async with session_scope() as session:
             async with session.begin():
+                await ensure_bank_action_enabled(session, guild_id, "management")
                 bank = await session.scalar(
                     select(Bank)
                     .where(
@@ -203,6 +262,7 @@ async def update_bank_profile(
                 )
                 if bank is None:
                     raise BankError("Only the current bank owner can edit the bank profile.")
+                ensure_bank_not_suspended(bank)
                 duplicate = await session.scalar(
                     select(Bank.id).where(
                         Bank.guild_id == guild_id,
@@ -248,6 +308,7 @@ async def invite_to_bank(
     try:
         async with session_scope() as session:
             async with session.begin():
+                await ensure_bank_action_enabled(session, guild_id, "invitations")
                 bank = await session.scalar(
                     select(Bank)
                     .where(
@@ -258,6 +319,7 @@ async def invite_to_bank(
                 )
                 if bank is None:
                     raise BankError("Only a bank owner can invite members.")
+                ensure_bank_not_suspended(bank)
 
                 membership = await session.scalar(
                     select(BankMembership.id).where(
@@ -329,6 +391,8 @@ async def respond_to_bank_invite(
     try:
         async with session_scope() as session:
             async with session.begin():
+                if accept:
+                    await ensure_bank_action_enabled(session, guild_id, "invitations")
                 result = await session.execute(
                     select(BankInvite, Bank)
                     .join(Bank, Bank.id == BankInvite.bank_id)
@@ -345,6 +409,7 @@ async def respond_to_bank_invite(
                     raise BankError("You do not have a pending invite from that bank.")
 
                 if accept:
+                    ensure_bank_not_suspended(bank)
                     membership = await session.scalar(
                         select(BankMembership.id).where(
                             BankMembership.guild_id == guild_id,
@@ -383,6 +448,7 @@ async def respond_to_bank_invite(
 async def leave_bank(guild_id: int, discord_user_id: int) -> str:
     async with session_scope() as session:
         async with session.begin():
+            await ensure_bank_action_enabled(session, guild_id, "management")
             result = await session.execute(
                 select(BankMembership, Bank)
                 .join(Bank, Bank.id == BankMembership.bank_id)
@@ -412,6 +478,7 @@ async def transfer_bank_ownership(
         raise BankError("You already own this bank.")
     async with session_scope() as session:
         async with session.begin():
+            await ensure_bank_action_enabled(session, guild_id, "management")
             bank = await session.scalar(
                 select(Bank)
                 .where(
@@ -422,6 +489,7 @@ async def transfer_bank_ownership(
             )
             if bank is None:
                 raise BankError("Only the current bank owner can transfer ownership.")
+            ensure_bank_not_suspended(bank)
             membership = await session.scalar(
                 select(BankMembership.id).where(
                     BankMembership.guild_id == guild_id,
@@ -467,6 +535,7 @@ async def disband_bank(
     _, normalized_confirmation = normalize_bank_name(confirmation_name)
     async with session_scope() as session:
         async with session.begin():
+            await ensure_bank_action_enabled(session, guild_id, "management")
             bank = await session.scalar(
                 select(Bank)
                 .where(
@@ -477,6 +546,7 @@ async def disband_bank(
             )
             if bank is None:
                 raise BankError("You do not own a bank in this server.")
+            ensure_bank_not_suspended(bank)
             if bank.normalized_name != normalized_confirmation:
                 raise BankError("The confirmation must match your bank's name.")
             if bank.balance != Decimal("0.00"):
@@ -753,6 +823,7 @@ async def initiate_bank_transfer(
 
     async with session_scope() as session:
         async with session.begin():
+            await ensure_bank_action_enabled(session, guild_id, "transfers")
             result = await session.execute(
                 select(Bank, BankMembership)
                 .join(BankMembership, BankMembership.bank_id == Bank.id)
@@ -766,6 +837,7 @@ async def initiate_bank_transfer(
             bank, membership = result.one_or_none() or (None, None)
             if bank is None or membership is None:
                 raise BankError("You must join a bank before depositing or withdrawing.")
+            ensure_bank_not_suspended(bank)
 
             if bank.owner_discord_id == member_discord_id:
                 balance_after = await _apply_bank_transfer(
@@ -844,6 +916,8 @@ async def decide_bank_request(
             if reference is None:
                 raise BankError("That bank request no longer exists.")
             guild_id, bank_id = reference
+            if approve:
+                await ensure_bank_action_enabled(session, guild_id, "transfers")
 
             bank = await session.scalar(
                 select(Bank)
@@ -874,6 +948,8 @@ async def decide_bank_request(
                     None,
                     "The bank no longer exists.",
                 )
+            if approve:
+                ensure_bank_not_suspended(bank)
             if bank.owner_discord_id != reviewer_discord_id:
                 raise BankError("Only the current bank owner can approve this request.")
 
@@ -953,6 +1029,7 @@ async def buy_bank_upgrade(guild_id: int, owner_discord_id: int) -> tuple[str, i
     await get_or_create_balances(guild_id, owner_discord_id)
     async with session_scope() as session:
         async with session.begin():
+            await ensure_bank_action_enabled(session, guild_id, "management")
             bank = await session.scalar(
                 select(Bank)
                 .where(
@@ -963,6 +1040,7 @@ async def buy_bank_upgrade(guild_id: int, owner_discord_id: int) -> tuple[str, i
             )
             if bank is None:
                 raise BankError("Only a bank owner can purchase upgrades.")
+            ensure_bank_not_suspended(bank)
             upgrade = next_bank_upgrade(bank.upgrade_level)
             if upgrade is None:
                 raise BankError(f"This bank is already at the maximum level ({BANK_MAX_LEVEL}).")

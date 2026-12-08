@@ -46,11 +46,16 @@ class BalanceCommandTests(unittest.TestCase):
             avatar_url="https://example.com/avatar.png",
             balance_section="**Wallet:** **15.00 Fihcoins**",
         )
-        content = "\n".join(
-            child.content
-            for child in view.children[0].children
-            if hasattr(child, "content")
-        )
+        text_parts = []
+
+        def collect(item):
+            if hasattr(item, "content"):
+                text_parts.append(item.content)
+            for nested in getattr(item, "children", []):
+                collect(nested)
+
+        collect(view)
+        content = "\n".join(text_parts)
         self.assertEqual(content.count("15.00"), 1)
         self.assertNotIn("Total", content)
 

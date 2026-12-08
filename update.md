@@ -1,4 +1,124 @@
+## 2026-12-07 — Fix single-badge dashboard build
+
+### Fixed
+- Replace the stale `setSelectedBadgeTypes` reference in the badge refresh callback with the current `setSelectedBadgeType` state setter.
+- Keep the selected badge only if it remains in the refreshed badge definitions; otherwise clear it.
+- Resolve the Next.js TypeScript error reported by Railway during the production build.
+
+### Notes
+- Railway's log showed the optimized build compiled successfully before TypeScript validation failed.
+- A fresh Railway build is required to verify the correction.
+
+---
+
+## 2026-12-07 — Simplify individual member badge assignment
+
+### Changed
+- Reworked Manage Member Badges into a Discord User ID field followed by a single badge dropdown and a Set button.
+- Show the badge dropdown after a valid numeric Discord User ID has been entered.
+- Restrict individual member assignments to one selected badge at a time.
+- Setting a new individual badge replaces the member's previous individual badge assignment, while role-based badge assignments remain unchanged.
+- Record the replaced and newly assigned badge types in the admin audit log.
+
+### Notes
+- Existing badge artwork, role badge assignments, member visibility preferences, and revoke controls are unchanged.
+- Full tests and deployment verification are still required.
+
+---
+
+## 2026-12-07 — Prevent dashboard crash when bank status is missing
+
+### Fixed
+- Make the bank summary API type tolerate a missing or null administrative status during staggered frontend/backend deployments.
+- Default missing bank status to `unverified` when rendering bank dropdown options and selected-bank details, preventing an undefined `.replace()` runtime crash.
+- Preserve the existing Verify, Verify+, and Suspend controls.
+
+### Notes
+- Browser console identified the crash in the bank list render path.
+- The reported 404 and 503 API responses are separate backend/deployment issues and are not fixed by this frontend guard.
+- A fresh Next.js production build and live API verification are still required.
+
+---
+
 # Fihcoin Economic Bot — Update Log
+
+## 2026-12-07 — Add individual bank administration
+
+### Added
+- Replace the global bank settings panel with per-bank administration: select a bank and mark it Verified, Verified+, or Suspended.
+- Persist each bank's administrative status in PostgreSQL and add a safe schema migration for existing deployments.
+- Audit each per-bank status change with the administrator, bank, previous status, and new status.
+- Block suspended banks from profile edits, invitations, joining, ownership transfers, disbanding, deposits, withdrawals, approvals, and upgrades while preserving balances and history.
+- Simplify Manage Member Badges to a Discord User ID text box with badge checkboxes; the assignment form no longer asks for a user/role target type.
+- Show the bank owner, member count, and current status beside the bank selector.
+
+---
+
+## 2026-12-07 — Fix dashboard production build
+
+### Fixed
+- Wrap the Bank controls form and Bank verification panel in a React fragment so the conditional renders valid sibling JSX elements.
+- Resolve the Next.js production build syntax error reported at the Bank verification panel in `web/src/app/page.tsx`.
+
+---
+
+## 2026-12-07 — Configure badge emojis and polish balance layout
+
+### Changed
+- Use the supplied Discord server emoji IDs for Administrator, Moderator, Tester, Verified, and Verified Plus badges.
+- Reuse the supplied Verified and Verified Plus emojis for Bank Verified and Bank Verified+.
+- Prefer these configured server emoji IDs over generated artwork emojis when displaying badges.
+- Move the wallet amount into the same Components V2 section as the balance title and member avatar, keeping the balance content grouped together and reducing the empty space beside the thumbnail.
+- Add tests confirming all seven badge types use the requested emoji markup and configured emojis take precedence.
+
+---
+
+
+## 2026-12-07 — Fix Discord dashboard loading and badge display
+
+### Fixed
+- Cache read-only Discord guild, channel, role, and member lookups briefly to prevent duplicate dashboard requests from repeatedly hitting the Discord API.
+- Serialize matching cache misses so the Logging destination and Challenges panels can reuse one channel-list request.
+- Reuse the last successful channel list during a temporary Discord API failure; only channel metadata can use stale data, never role or member authorization data.
+- Replace the misleading generic membership error with Discord-status-specific guidance for invalid tokens, missing access or permissions, missing resources, and rate limits.
+- Normalize an optional `Bot ` prefix from the API service's Discord token before sending the authorization header.
+- Make badge rendering tolerate a member object without a cached roles list, so individual-user badges can still be resolved.
+- Show each visible badge's label beside its custom emoji or Unicode fallback, so badges remain identifiable when the bot cannot register custom server emojis.
+- Refresh the custom badge emoji cache at most once every five minutes per guild, allowing newly uploaded artwork to be registered without retrying on every command.
+
+### Notes
+- The bot service must be redeployed as well as the API service for the updated `/balance` and `/profile` badge renderer to take effect.
+- Channel and role metadata is cached for 60 seconds; member lookups are cached for 15 seconds.
+- Discord permissions and deployment environment variables still need to be valid; the dashboard now reports the failing resource and likely correction instead of mislabeling every error as a membership issue.
+
+---
+
+
+## 2026-12-07 — Add Admin Console bank and badge management
+
+### Added
+- Added persistent per-server bank controls for global availability, maintenance mode, bank creation, transfers, and invitations.
+- Added an Admin Console Bank panel with an emergency shutdown confirmation and a configurable maintenance message.
+- Added admin-only API endpoints for reading and saving bank controls, with CSRF protection and an audit entry for every settings update.
+- Enforced shutdown, maintenance, and feature switches in the Discord bank command group, banking service operations, and admin membership reassignment endpoint.
+- Kept invitation review and declines available when new invitations are disabled.
+- Preserved bank balances, memberships, and transaction history when banking is disabled or placed into maintenance.
+- Added seven badge types: Administrator, Moderator, Tester, Verified, Verified Plus, Bank Verified, and Bank Verified+.
+- Added manually managed individual-user and Discord-role badge assignments, with admin audit records for assignment and revocation.
+- Added self-service badge visibility preferences that allow members to hide assigned badges without granting or removing them.
+- Added badge ZIP import with PNG validation and PostgreSQL storage for the supplied artwork.
+- Added Bank Verified and Bank Verified+ controls inside the Bank section; verification is manual and independent of bank membership.
+- Added badge rendering beside names in `/balance` and `/profile`, using server emojis when the bot can create them and a Unicode fallback otherwise.
+
+### Notes
+- The new settings table is created by the existing PostgreSQL schema initialization.
+- Bank controls default to enabled, so existing servers retain their current behavior until an administrator changes a setting.
+- Members need only dashboard access to change their own badge visibility; only configured Admin Console users can assign and revoke badges.
+- The supplied ZIP has five image files. Bank Verified reuses the Verified artwork, and Bank Verified+ reuses the Verified Plus artwork.
+- Discord custom badge emojis require the bot to have permission to manage expressions; the bot falls back to the built-in badge symbols if it cannot create them.
+
+---
+
 
 ## 2026-11-27 — Add bank creation form
 
@@ -219,3 +339,10 @@ This file records project decisions, implementation changes, and setup milestone
 
 ### Not implemented / follow-up
 - ...
+
+
+## 2026-12-06 — Fix dashboard TypeScript build after PR #28
+- Removed stale `setBankControls` and `setBankControlsError` calls from the sign-out reset path; the current per-bank controls use the `banks` state and no longer define those legacy state setters.
+- Kept the per-bank dropdown workflow and member badge User ID form unchanged.
+- Railway reported a TypeScript error for the undefined setter; this change addresses that specific build blocker.
+- Production build has not yet been run in this environment.
