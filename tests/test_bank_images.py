@@ -96,6 +96,7 @@ class BankLeaderboardTests(unittest.TestCase):
                 BankMemberLeaderboardEntry(200, Decimal("125.50")),
             ],
             total_count=2,
+            owner_discord_id=100,
         )
         text = "\n".join(
             child.content
@@ -107,6 +108,8 @@ class BankLeaderboardTests(unittest.TestCase):
         self.assertIn("<@200>", text)
         self.assertIn("125.50", text)
         self.assertIn("wallet balance", text)
+        self.assertIn("👑", text)
+        self.assertIn("👤", text)
 
     def test_bank_leaderboard_shows_shared_vault_balances_and_owners(self):
         view = BankLeaderboardView(
